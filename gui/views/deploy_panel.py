@@ -73,7 +73,7 @@ class DeployMixin:
                      "runs deploy.yml on main, which waits for the environment's approval and publishes the "
                      "as-built document as an artifact.").classes("lz-hint")
         current = d.parameters_current() if d else (REPO_ROOT / c.param_file).exists() and \
-            (REPO_ROOT / c.param_file).read_text() == bicepparam.render(c)
+            bicepparam.matches((REPO_ROOT / c.param_file).read_text(), c)
         steps = []
         steps.append(("1", f"{c.param_file} {'is up to date' if current else 'needs writing'}", current))
         if local:
@@ -166,7 +166,7 @@ class DeployMixin:
 
     def do_write(self) -> None:
         target = REPO_ROOT / self.cfg.param_file
-        if not target.exists() or target.read_text() == bicepparam.render(self.cfg):
+        if not target.exists() or bicepparam.matches(target.read_text(), self.cfg):
             self.write_now()
             return
         with ui.dialog() as dlg, ui.card():

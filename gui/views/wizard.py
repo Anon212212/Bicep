@@ -28,7 +28,7 @@ class WizardMixin:
             red_changes=sum(x.risk == brownfield.HIGH for x in brownfield.compare(self.baseline.parameters, c))
             if self.baseline else 0,
             loaded=self.loaded,
-            written=param.exists() and param.read_text() == bicepparam.render(c),
+            written=param.exists() and bicepparam.matches(param.read_text(), c),
             planned=bool(d and d.what_if and not d.what_if.error and d.can_deploy()[0]),
             deployed=bool(d and d.deployment.get("state") == "Succeeded"),
             proposed=any(e.stage == "pipeline" and e.kind == "success" for e in events_),
