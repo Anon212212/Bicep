@@ -214,7 +214,15 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 
 | Path | Purpose |
 |---|---|
-| `app.py` | NiceGUI front end (start wizard, tabs, live diagram, status, export) |
+| `app.py` | Entry point: the `Designer` page (state, layout, refresh) combined from the panels below |
+| `views/tabs.py` | The option tabs: basics, network (DNS, spokes, addresses), firewall, resilience, identity, security, operations |
+| `views/overview.py` | Cost, live diagram, status, compliance and the Export tab |
+| `views/azure_panel.py` | Azure sign-in, account and pre-flight checks |
+| `views/brownfield_panel.py` | Import from Azure, changes against Azure, VNet inventory |
+| `views/hld_panel.py` | Import HLD dialog and traceability |
+| `views/deploy_panel.py` | Write, plan, deploy, pull request, as-built document |
+| `views/wizard.py` | Start wizard: task list, step bar, open a saved design |
+| `views/common.py` | Constants and helpers shared by the panels |
 | `lzdesigner/journeys.py` | The start wizard's tasks: their steps and how progress is judged (no UI, unit-tested) |
 | `lzdesigner/model.py` | Configuration model (snake_case, compatible with the Terraform designer's project files); address planning and presets |
 | `lzdesigner/catalog.py` | Zone-capable regions, sizes, images, presets |
@@ -233,7 +241,7 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/asbuilt.py` | Design / as-built document (Markdown and Word) and its evidence bundle; CLI used by `deploy.yml` |
 | `lzdesigner/demo.py` | Fictional tenant and simulated `az` / `git` / `gh` for demos and UI tests (`LZDESIGNER_DEMO=1`) |
 | `tools/hld_eval.py` | Measures Claude's HLD extraction against the template answer key (needs API access) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, the start wizard's tasks, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, the start wizard's tasks, a smoke test that the page and its panels fit together, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 
@@ -251,7 +259,7 @@ The integration and pipeline tests need the Bicep CLI on `PATH` (`az bicep insta
 
 1. Add it to `main.bicep` (and to the validation in `lib/validation.bicep` if it has rules).
 2. Add the field to `LandingZoneConfig` and to a section in `bicepparam.SECTIONS`. Brownfield import picks it up from there; add a risk to `brownfield.RISKS` if Azure can't change it in place.
-3. Add a control on the relevant tab in `app.py`, and a matching check in `validation.py`.
+3. Add a control on the relevant tab in `views/tabs.py`, and a matching check in `validation.py`.
 4. If it's governed, add or extend a control in `compliance.py`.
 
 `tests/test_bicepparam.py` fails if a `main.bicep` parameter isn't covered by the designer (or deliberately listed in `NOT_EXPOSED`), and `tests/test_brownfield.py` if the import doesn't handle it.

@@ -2,3 +2,5 @@ pytest>=8.0
 # HLD import and as-built tests (Word, PDF)
 python-docx==1.2.0
 pypdf==6.17.0
+# Imports the page in test_app_smoke.py
+nicegui==3.17.1
