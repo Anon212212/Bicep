@@ -208,6 +208,8 @@ The designer can start from a **high-level design document**. It reads the HLD (
 | Deploy | From the designer for dev and test; through a pull request and `deploy.yml` for production | Every resource operation, outputs |
 | Document | `as-built.md` and `as-built.docx`: trace to the HLD, deviations and why, change plan, deployment record | `docs/deployments/<env>/<run>/`, or the `deploy-as-built-<sha>` pipeline artifact |
 
+The designer starts by asking what you're working on (design a new landing zone, start from an HLD, change a deployed one, open a saved design, or document a deployment) and walks you through that task step by step.
+
 See [gui/README.md](gui/README.md) for the workflow, the optional Azure sign-in and pre-flight checks, and how its guardrails map to WAF, NIS2 and DORA. It also opens project files (`landingzone.json`) saved by the Terraform repo's designer.
 
 ## Deployment pipeline

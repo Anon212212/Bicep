@@ -50,6 +50,24 @@ For a desktop window instead of a browser tab, install `pywebview` and run with 
 .venv/bin/python gui/app.py --native
 ```
 
+## Start: choose a task
+
+The designer does several jobs, so it starts by asking what you're working on. Pick a task and a step bar under the header walks you through it: each step shows a tick once it's done, **Next** takes you to the tab or dialog for the current step, and **Change task** (or **Tasks** in the header) brings the list back. Every tab stays available whichever task you pick, and **Skip – show me everything** hides the bar.
+
+![Start screen: choose a task](../docs/images/designer-tasks.png)
+
+| Task | Steps |
+|---|---|
+| Design a new landing zone | Basics → Network → Firewall → Resilience → Identity → Security → Operations → Compliance → Write → Plan → Deploy → Document |
+| Start from a high-level design | Import HLD → Review → Fix what's left → Write → Plan → Deploy → Document |
+| Change a deployed landing zone | Sign in → Import from Azure → Make changes → Review changes → Fix what's left → Write → Plan → Deploy → Document |
+| Open a saved design | Open (a parameter file in `environments/`, or `landingzone.json`) → Fix what's left → Write → Plan → Deploy → Document |
+| Document a deployment | Choose the environment → Plan (optional) → Document |
+
+Progress is judged from the design itself, not from clicks: *Fix what's left* is done when there are no input issues and no unmet required controls, *Plan* when a what-if succeeded or a pull request was opened, and so on. Opening a parameter file from `environments/` needs the Bicep CLI on `PATH`.
+
+To skip the question, link straight to a task with `?task=`: `design`, `hld`, `brownfield`, `open` or `document`, for example http://localhost:8080/?task=hld. Use `?task=none` for the designer without the wizard.
+
 ## Workflow
 
 1. **Basics**: org prefix, environment, owner and cost centre (mandatory tags), primary region, and the five subscriptions: connectivity, identity, shared services, production and AVD.
@@ -196,7 +214,8 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 
 | Path | Purpose |
 |---|---|
-| `app.py` | NiceGUI front end (tabs, live diagram, status, export) |
+| `app.py` | NiceGUI front end (start wizard, tabs, live diagram, status, export) |
+| `lzdesigner/journeys.py` | The start wizard's tasks: their steps and how progress is judged (no UI, unit-tested) |
 | `lzdesigner/model.py` | Configuration model (snake_case, compatible with the Terraform designer's project files); address planning and presets |
 | `lzdesigner/catalog.py` | Zone-capable regions, sizes, images, presets |
 | `lzdesigner/validation.py` | Input validation (incl. SSH key decoding, CIDR overlap) |
@@ -214,7 +233,7 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/asbuilt.py` | Design / as-built document (Markdown and Word) and its evidence bundle; CLI used by `deploy.yml` |
 | `lzdesigner/demo.py` | Fictional tenant and simulated `az` / `git` / `gh` for demos and UI tests (`LZDESIGNER_DEMO=1`) |
 | `tools/hld_eval.py` | Measures Claude's HLD extraction against the template answer key (needs API access) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, the start wizard's tasks, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 
