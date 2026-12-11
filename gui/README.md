@@ -105,7 +105,19 @@ The header shows a score per framework and a **Ready to export** state once ther
 1. Upload the HLD: `.docx`, `.pdf`, `.md` or `.txt`.
 2. Choose how to read it:
    - **Template layout (offline).** For HLDs written with the template: [docs/hld-template.md](../docs/hld-template.md) or [the Word version](../docs/hld-template.docx). It's a normal HLD with a settings table per section. The reader also accepts "Label: value" lines and Word tables, so a document close to the template usually works. The fictional [Fabrikam HLD](../docs/examples/hld-fabrikam.md) ([Word](../docs/examples/hld-fabrikam.docx)) shows a complete one.
-   - **Free-form, read by Claude.** For HLDs in any layout. The designer sends the document to the Claude API, which returns the decisions it states, each with a verbatim quote and a confidence. It's offered only when the Anthropic SDK is installed and you're signed in: run `ant auth login` (or set `ANTHROPIC_API_KEY`). The document leaves your machine, so use it only where your organisation allows that. `LZDESIGNER_AI=0` turns it off.
+   - **Free-form, read by Claude or GitHub Copilot.** For HLDs in any layout. The designer sends the document to the model, which returns the decisions it states, each with a verbatim quote and a confidence. Both get the same instructions and JSON schema, and their answers go through the same checks and review. Each is offered only when it's installed and signed in:
+
+     | | Claude | GitHub Copilot |
+     |---|---|---|
+     | Install | `pip install anthropic` | `pip install microsoft-copilot-sdk` (fetches the Copilot runtime from GitHub Releases on first use, checksum-verified) |
+     | Sign in | `ant auth login`, or `ANTHROPIC_API_KEY` | A GitHub account with a **Copilot licence**: `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, or else the GitHub CLI's sign-in (`gh auth login`) |
+     | Model | Claude Opus 5.5 | Your organisation's default Copilot model, or `LZDESIGNER_COPILOT_MODEL` |
+     | Cost | Billed to your Claude account | Counted against your Copilot plan |
+     | Documents | PDF sent as is; Word as text | Sent as text (Word as Markdown; PDF text extracted locally, so scanned PDFs are refused) |
+
+     The Copilot session is locked down: Copilot is normally an agent that runs commands and edits files, but here it gets no tools, no sub-agents, no repository instructions or MCP servers, and an empty temporary working directory. It can only read the document and answer. Its state lives in the designer's cache folder (`~/.cache/lzdesigner/copilot`), and the session is deleted once the answer is in.
+
+     The document leaves your machine either way, so use these only where your organisation allows that for the document. `LZDESIGNER_AI=0` turns both off.
 3. **Review.** Every setting is listed with its value and the sentence it came from. Low-confidence readings start unticked. Untick anything you don't accept. **Conflicts** (the HLD states two values) use the first one. Requirements the templates don't build, such as ExpressRoute or Azure Policy, are listed as **open requirements**. They're reported, never generated as code.
 4. **Apply.** The design is rebuilt from the accepted decisions. The designer tells you what it adjusted: addresses it had to plan, firewall settings that suit the vendor, and settings the compliance baseline overrides.
 
@@ -113,7 +125,7 @@ The Export tab then shows where the design came from, and **Traceability** compa
 
 ![Import a high-level design: each setting with the sentence it came from, and the requirements the templates don't build](../docs/images/designer-hld-import.png)
 
-Use the template when you can. The template reader is deterministic and offline. `gui/tools/hld_eval.py` measures how close Claude gets on the prose version of the Fabrikam HLD (it needs API access).
+Use the template when you can. The template reader is deterministic and offline. `gui/tools/hld_eval.py` measures how close a model gets on the prose version of the Fabrikam HLD: `--provider claude` or `--provider copilot` (it needs that provider's sign-in).
 
 ## Plan, deploy and document
 
@@ -195,13 +207,14 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/azure.py` | Optional sign-in (CLI / browser / device code) and read-only pre-flight checks |
 | `lzdesigner/brownfield.py` | Import from a deployment, change risk against Azure, VNet inventory, free address space |
 | `lzdesigner/hld.py` | HLD import: reads Word, PDF, Markdown and text, interprets the template layout, applies the decisions, traces them; generates the template |
-| `lzdesigner/hld_ai.py` | Optional: free-form HLDs read by the Claude API (structured output) |
+| `lzdesigner/hld_ai.py` | Optional: free-form HLDs read by an AI model; shared instructions and schema, the provider list, and the Claude API provider |
+| `lzdesigner/hld_copilot.py` | Optional: the GitHub Copilot provider (Copilot SDK, locked-down session, structured output) |
 | `lzdesigner/journal.py` | Per-run deployment journal (`docs/deployments/<env>/<run>/journal.jsonl`) |
 | `lzdesigner/deploy.py` | Plan (what-if) and deploy with `az`, propose a pull request, run the pipeline; CLI used by `deploy.yml` |
 | `lzdesigner/asbuilt.py` | Design / as-built document (Markdown and Word) and its evidence bundle; CLI used by `deploy.yml` |
 | `lzdesigner/demo.py` | Fictional tenant and simulated `az` / `git` / `gh` for demos and UI tests (`LZDESIGNER_DEMO=1`) |
 | `tools/hld_eval.py` | Measures Claude's HLD extraction against the template answer key (needs API access) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and the AI path with a fake client), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 

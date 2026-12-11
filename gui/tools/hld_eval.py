@@ -2,15 +2,17 @@
 
 Each case pairs a free-form HLD with the same design in the template layout.
 The template import is exact, so it is the answer key: the script reads the
-free-form document with Claude and reports, per case, which decisions match,
-which are wrong, which are missing, which Claude added, and how many gaps it
+free-form document with an AI provider (Claude or GitHub Copilot) and reports, per case, which decisions match,
+which are wrong, which are missing, which the model added, and how many gaps it
 found.
 
-    python gui/tools/hld_eval.py                  # the bundled Fabrikam case
-    python gui/tools/hld_eval.py PROSE TEMPLATE   # your own pair
+    python gui/tools/hld_eval.py                          # the bundled Fabrikam case, Claude
+    python gui/tools/hld_eval.py --provider copilot       # the same with GitHub Copilot
+    python gui/tools/hld_eval.py PROSE TEMPLATE           # your own pair
 
-It calls the Claude API (one request per case, billed to your account) and
-needs `ant auth login` or ANTHROPIC_API_KEY. It isn't part of the test suite.
+It makes one request per case, billed to your Claude account or counted against
+your Copilot plan, and needs that provider's sign-in. It isn't part of the test
+suite.
 """
 
 from __future__ import annotations
@@ -44,16 +46,18 @@ def compare(got: hld.HldExtraction, want: hld.HldExtraction) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pair", nargs="*", help="PROSE TEMPLATE")
+    ap.add_argument("--provider", default="claude", choices=[p.key for p in hld_ai.providers()])
     a = ap.parse_args()
     cases = [tuple(Path(p) for p in a.pair)] if len(a.pair) == 2 else CASES
-    ok, why = hld_ai.available()
+    provider = hld_ai.provider(a.provider)
+    ok, why = provider.available()
     if not ok:
         print(why, file=sys.stderr)
         return 2
     results = {}
     for prose, template in cases:
         want = hld.import_document(template.name, template.read_bytes())
-        got = hld_ai.extract(prose.name, prose.read_bytes())
+        got = provider.extract(prose.name, prose.read_bytes())
         results[prose.name] = compare(got, want)
     print(json.dumps(results, indent=2, default=str))
     return 0 if all(r["recall"] >= 0.9 and not r["wrong"] for r in results.values()) else 1

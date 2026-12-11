@@ -32,6 +32,7 @@ from typing import Any
 
 from . import __version__, bicepparam, compliance, diagram, hld, pricing
 from .catalog import NVA_VENDORS, REGIONS
+from .hld_ai import provider_label
 from .deploy import Operation, WhatIf, flatten_outputs, parse_operations, parse_what_if, pretty_seconds
 from .journal import Event
 from .model import LandingZoneConfig
@@ -177,8 +178,8 @@ def build(cfg: LandingZoneConfig, *, events: list[Event] | None = None, what_if:
     if hdoc:
         rows += [["Source HLD", f"{hdoc.get('title') or hdoc.get('name')} – version {hdoc.get('version') or '–'}"],
                  ["HLD file", f"{hdoc.get('name', '')} (SHA-256 {str(hdoc.get('sha256', ''))[:16]}…)"],
-                 ["HLD read by", "Claude (" + hdoc.get("model", "") + ")" if hdoc.get("method") == "ai"
-                  else "template import"]]
+                 ["HLD read by", f"{provider_label(hdoc.get('provider'))} ({hdoc.get('model', '')})"
+                  if hdoc.get("method") == "ai" else "template import"]]
     doc.sections.append(Section("Document control", [Table(["Item", "Value"], rows)]))
 
     # 2. Summary

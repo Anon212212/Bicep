@@ -201,7 +201,7 @@ The designer can start from a **high-level design document**. It reads the HLD (
 
 | Step | What happens | Record |
 |---|---|---|
-| Import HLD | Template layout read offline ([template](docs/hld-template.md), [example](docs/examples/hld-fabrikam.md)), or any layout read by the Claude API (optional) | Decisions with quotes, gaps, conflicts |
+| Import HLD | Template layout read offline ([template](docs/hld-template.md), [example](docs/examples/hld-fabrikam.md)), or any layout read by Claude or GitHub Copilot (optional) | Decisions with quotes, gaps, conflicts |
 | Review and apply | Accept or reject each decision; the compliance baseline still applies | Traceability: each decision *as designed*, *changed* or *not applied* |
 | Write | `environments/<env>.bicepparam` and `<env>.design.json` (the HLD trace) | Journal, file SHA-256 |
 | Plan | `pre-deploy.sh --read-only` and what-if | `what-if.json` |

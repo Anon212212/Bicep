@@ -1,15 +1,15 @@
-"""Read a free-form HLD with the Claude API.
+"""Read a free-form HLD with an AI model: Claude (this module) or GitHub Copilot (hld_copilot).
 
-The document (PDF as is; Word and Markdown as text) goes to Claude with a JSON
-schema built from hld.SETTINGS and hld.ITEM_TABLES. Claude returns what the
-document states, each with a verbatim quote, its section and a confidence. The
-values go through the same hld.interpret() as a template import, so
-normalisation, conflicts and gaps work the same way and nothing Claude returns
-reaches the design without that check and the reviewer's approval.
+Both get the same instructions (SYSTEM) and the same JSON schema built from
+hld.SETTINGS and hld.ITEM_TABLES, and return what the document states, each with
+a verbatim quote, its section and a confidence. The values go through the same
+hld.interpret() as a template import, so normalisation, conflicts and gaps work
+the same way and nothing a model returns reaches the design without that check
+and the reviewer's approval.
 
-Optional: needs `pip install anthropic` and credentials (`ant auth login`, or
-ANTHROPIC_API_KEY). LZDESIGNER_AI=0 turns it off. The document leaves the
-machine: the designer says so before it sends anything.
+Claude: needs `pip install anthropic` and credentials (`ant auth login`, or
+ANTHROPIC_API_KEY). Copilot: see hld_copilot. LZDESIGNER_AI=0 turns both off.
+The document leaves the machine: the designer says so before it sends anything.
 """
 
 from __future__ import annotations
@@ -18,7 +18,9 @@ import base64
 import importlib.util
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import hld
 
@@ -34,9 +36,13 @@ class AiFailed(RuntimeError):
     pass
 
 
+def turned_off() -> bool:
+    return os.environ.get("LZDESIGNER_AI", "").lower() in {"0", "false", "off", "no"}
+
+
 def available() -> tuple[bool, str]:
-    """Whether AI extraction can run here, and if not, why (shown in the import dialog)."""
-    if os.environ.get("LZDESIGNER_AI", "").lower() in {"0", "false", "off", "no"}:
+    """Whether Claude extraction can run here, and if not, why (shown in the import dialog)."""
+    if turned_off():
         return False, "AI extraction is turned off (LZDESIGNER_AI=0)."
     if importlib.util.find_spec("anthropic") is None:
         return False, "Install the Anthropic SDK to read free-form documents: pip install anthropic."
@@ -140,6 +146,22 @@ def document_content(name: str, data: bytes) -> list[dict]:
     return [{"type": "text", "text": f"<document name=\"{name}\">\n{text}\n</document>"}]
 
 
+def document_text(name: str, data: bytes) -> str:
+    """The document as text, for models that take text only: Word as Markdown, PDF text extracted locally."""
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise AiFailed(f"{name} is larger than {MAX_DOCUMENT_BYTES // 1024 // 1024} MB.")
+    ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
+    if ext == "docx":
+        text = hld.blocks_markdown(hld.docx_blocks(data))
+    elif ext == "pdf":
+        text = hld.pdf_text(data)
+        if not text.strip():
+            raise AiFailed(f"{name} has no text layer (a scanned PDF?). Export it as Word or PDF with text.")
+    else:
+        text = data.decode("utf-8-sig", errors="replace")
+    return f"<document name=\"{name}\">\n{text}\n</document>"
+
+
 INSTRUCTION = ("Record the landing zone design decisions this HLD states, following the rules. Return the JSON "
                "object only.")
 
@@ -213,8 +235,50 @@ def extract(name: str, data: bytes, client=None) -> hld.HldExtraction:
         data_ = json.loads(text)
     except json.JSONDecodeError as err:
         raise AiFailed(f"Claude's answer wasn't valid JSON: {err}") from err
-    ext = hld.interpret(raw_from_json(data_), name=name, data=data, method="ai", model=getattr(msg, "model", MODEL))
+    return finish(data_, name, data, provider="claude", model=getattr(msg, "model", MODEL))
+
+
+def finish(answer: dict, name: str, data: bytes, *, provider: str, model: str) -> hld.HldExtraction:
+    """A model's JSON answer → an extraction, through the same interpretation as a template import."""
+    ext = hld.interpret(raw_from_json(answer), name=name, data=data, method="ai", model=model or "")
+    ext.document["provider"] = provider
+    label = provider_label(provider)
     low = [d.label for d in ext.decisions if d.confidence == "low"]
     if low:
-        ext.notes.insert(0, f"Claude was unsure about {', '.join(low)}: check them against the quotes.")
+        ext.notes.insert(0, f"{label} was unsure about {', '.join(low)}: check them against the quotes.")
     return ext
+
+
+# ---------------------------------------------------------------- providers
+@dataclass(frozen=True)
+class Provider:
+    key: str                                  # recorded in the extraction (document["provider"])
+    label: str                                # "Claude", "GitHub Copilot"
+    option: str                               # the import dialog's choice
+    privacy: str                              # shown before anything is sent
+    available: Callable[[], tuple[bool, str]]
+    extract: Callable[[str, bytes], hld.HldExtraction]
+
+
+def providers() -> list[Provider]:
+    from . import hld_copilot                 # imports hld_ai: keep the import here
+    return [
+        Provider("claude", "Claude", "Free-form, read by Claude",
+                 "Claude: the document is sent to the Anthropic API. Only use it where your organisation allows "
+                 "that for this document.", available, extract),
+        Provider("copilot", "GitHub Copilot", "Free-form, read by GitHub Copilot",
+                 "GitHub Copilot: the document is sent to GitHub Copilot under your Copilot licence and your "
+                 "organisation's Copilot policies. Only use it where your organisation allows that for this "
+                 "document.", hld_copilot.available, hld_copilot.extract),
+    ]
+
+
+def provider(key: str) -> Provider:
+    found = next((p for p in providers() if p.key == key), None)
+    if found is None:
+        raise KeyError(f"Unknown AI provider {key!r}: choose one of {', '.join(p.key for p in providers())}.")
+    return found
+
+
+def provider_label(key: str | None) -> str:
+    return {"claude": "Claude", "copilot": "GitHub Copilot"}.get(key or "claude", key or "AI")

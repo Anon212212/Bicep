@@ -6,5 +6,7 @@ python-docx==1.2.0
 pypdf==6.17.0
 # Optional: free-form HLDs read by Claude (sign in with `ant auth login`, or set ANTHROPIC_API_KEY)
 anthropic==2.20.0
+# Optional: free-form HLDs read by GitHub Copilot (Copilot licence; `gh auth login` or COPILOT_GITHUB_TOKEN)
+microsoft-copilot-sdk==2.0.12
 # Optional: desktop window with `python gui/app.py --native`
 # pywebview>=5.0

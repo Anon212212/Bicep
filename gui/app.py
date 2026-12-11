@@ -1180,7 +1180,16 @@ class Designer:
     # ------------------------------------------------------------------ HLD import
     def open_hld(self) -> None:
         """Read a high-level design document, review what it says, and apply it as the design."""
-        ai_ok, ai_why = hld_ai.available()
+        # Template reader always; each AI provider (Claude, GitHub Copilot) when it's installed and signed in.
+        ready = {}
+        not_ready = []
+        for prov in hld_ai.providers():
+            ok, why = prov.available()
+            if ok:
+                ready[prov.key] = prov
+            else:
+                not_ready.append((prov, why))
+        ai_ok = bool(ready)
         st: dict = {"name": "", "data": b"", "method": "template", "ext": None, "skip": set(), "busy": False,
                     "error": ""}
 
@@ -1196,8 +1205,8 @@ class Designer:
             body.refresh()
             footer.refresh()
             try:
-                if st["method"] == "ai":
-                    st["ext"] = await run.io_bound(hld_ai.extract, st["name"], st["data"])
+                if st["method"] in ready:
+                    st["ext"] = await run.io_bound(ready[st["method"]].extract, st["name"], st["data"])
                 else:
                     st["ext"] = await run.io_bound(hld.import_document, st["name"], st["data"])
             except Exception as ex:  # noqa: BLE001 – unreadable files, API errors: show them
@@ -1216,7 +1225,9 @@ class Designer:
             self.new_run()
             doc = ext.document
             self.deployer.journal.record(
-                "hld", f"Imported {doc.get('title') or doc.get('name')} ({doc.get('method')})", "success",
+                "hld", f"Imported {doc.get('title') or doc.get('name')} "
+                       f"({hld_ai.provider_label(doc.get('provider')) if doc.get('method') == 'ai' else 'template'})",
+                "success",
                 document=doc, decisions=len(ext.decisions) - len(st["skip"]), rejected=sorted(st["skip"]),
                 gaps=[g.requirement for g in ext.gaps], notes=notes)
             dlg.close()
@@ -1243,7 +1254,8 @@ class Designer:
             if st["busy"]:
                 with ui.row().classes("items-center"):
                     ui.spinner(size="sm")
-                    ui.label("Asking Claude to read the document… (this can take a minute)" if st["method"] == "ai"
+                    ui.label(f"Asking {ready[st['method']].label} to read the document… (this can take a minute)"
+                             if st["method"] in ready
                              else "Reading the document…").classes("text-sm")
                 return
             if st["error"]:
@@ -1261,11 +1273,11 @@ class Designer:
                     ui.badge(f"{len(ext.gaps)} not built by the templates", color="warning")
                 if ext.conflicts:
                     ui.badge(f"{len(ext.conflicts)} conflicts", color="negative")
-                ui.label(f"read by {'Claude' if doc.get('method') == 'ai' else 'the template reader'}") \
+                ui.label(f"read by {hld_ai.provider_label(doc.get('provider')) if doc.get('method') == 'ai' else 'the template reader'}") \
                     .classes("lz-hint")
             if not ext.decisions:
                 ui.label("Nothing recognisable. Lay the document out as the HLD template (docs/hld-template.md)"
-                         + (", or read it with Claude." if ai_ok else ".")).classes("text-sm")
+                         + (", or read it as free-form." if ai_ok else ".")).classes("text-sm")
             with ui.column().classes("w-full gap-0").style("max-height: 46vh; overflow:auto"):
                 section = None
                 for d in ext.decisions:
@@ -1317,6 +1329,8 @@ class Designer:
 
         def set_method(value: str):
             st["method"] = value
+            privacy.set_text(ready[value].privacy if value in ready else "")
+            privacy.set_visibility(value in ready)
             if st["data"]:
                 asyncio.ensure_future(read())
 
@@ -1330,15 +1344,12 @@ class Designer:
                     .props('accept=".md,.markdown,.txt,.docx,.pdf" flat bordered label="HLD (.docx, .pdf, .md, .txt)"') \
                     .classes("w-72")
                 with ui.column().classes("gap-0"):
-                    methods = {"template": "Template layout (offline)"}
-                    if ai_ok:
-                        methods["ai"] = "Free-form, read by Claude"
+                    methods = {"template": "Template layout (offline)", **{k: p_.option for k, p_ in ready.items()}}
                     ui.radio(methods, value="template", on_change=lambda e: set_method(e.value)).props("dense")
-                    if not ai_ok:
-                        ui.label(f"Free-form documents need Claude: {ai_why}").classes("lz-hint")
-                    else:
-                        ui.label("Claude: the document is sent to the Anthropic API. Only use it where your "
-                                 "organisation allows that for this document.").classes("lz-hint text-warning")
+                    privacy = ui.label("").classes("lz-hint text-warning")
+                    privacy.set_visibility(False)
+                    for prov, why in not_ready:
+                        ui.label(f"{prov.label}: {why}").classes("lz-hint")
                     with ui.row().classes("gap-2"):
                         ui.link("Template (Markdown)", "/docs/hld-template.md", new_tab=True).classes("text-xs")
                         ui.link("Template (Word)", "/docs/hld-template.docx").classes("text-xs")
