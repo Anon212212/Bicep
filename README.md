@@ -162,7 +162,7 @@ Invalid input fails before anything is created, with every broken rule listed, f
 
 ![Landing Zone Designer: settings on the left, framework scores and the live architecture on the right](docs/images/designer-overview.png)
 
-Instead of editing the parameter file by hand, you can design the landing zone in a browser. You pick options from dropdowns and presets, and the designer draws the architecture live, validates every input, locks the settings NIS2 and DORA require, and estimates the monthly cost. It then writes `environments/<env>.bicepparam`, with the deploy commands and the bootstrap command for the pipeline.
+Instead of editing the parameter file by hand, you can design the landing zone in a browser. You pick options from dropdowns and presets, and the designer draws the architecture live, validates every input, locks the settings NIS2 and DORA require, and estimates the monthly cost. It then writes `environments/<env>.bicepparam`, with the deploy commands and the bootstrap command for the pipeline. For a landing zone that's already deployed, it imports the design from the deployment history and shows which changes Azure would reject or that replace running resources, before you deploy.
 
 ```bash
 pip install -r gui/requirements.txt

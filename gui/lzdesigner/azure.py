@@ -5,7 +5,8 @@ Sign-in methods (all via azure-identity, nothing persisted by the designer):
   browser  interactive browser sign-in; tokens kept in memory for this session
   device   device-code flow for machines without a browser
 
-Only Reader-level ARM calls are made. `run_preflight()` takes any object with
+Only Reader-level ARM calls are made (GETs, plus Azure Resource Graph queries,
+which are POSTs that change nothing). `run_preflight()` takes any object with
 the `ArmClient` methods, so tests use a fake tenant.
 """
 
@@ -82,6 +83,15 @@ class ArmClient:
         return {"object_id": c.get("oid"), "tenant_id": c.get("tid"),
                 "name": c.get("upn") or c.get("unique_name") or c.get("preferred_username") or c.get("appid", "")}
 
+    def post(self, path: str, api_version: str, body: dict) -> dict:
+        """POST for read-only query APIs (Azure Resource Graph). Nothing is changed in Azure."""
+        url = f"{ARM}{path}?{urllib.parse.urlencode({'api-version': api_version})}"
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {self._bearer()}",
+                                              "Content-Type": "application/json"})
+        with self.opener(req, timeout=60) as resp:
+            return json.loads(resp.read())
+
     def get(self, path: str, api_version: str, params: dict | None = None) -> list | dict:
         q = {"api-version": api_version, **(params or {})}
         url = f"{ARM}{path}?{urllib.parse.urlencode(q, quote_via=urllib.parse.quote)}"
@@ -129,6 +139,23 @@ class ArmClient:
         data = self.get(f"/subscriptions/{sub}/providers/Microsoft.MarketplaceOrdering/offerTypes/virtualmachine/"
                         f"publishers/{publisher}/offers/{offer}/plans/{plan}/agreements/current", "2021-01-01")
         return bool(data.get("properties", {}).get("accepted"))
+
+    # --- the calls brownfield import uses --------------------------------------
+    def deployments(self, sub: str) -> list[dict]:
+        """Subscription-scope deployment history, with the parameters each deployment used."""
+        return self.get(f"/subscriptions/{sub}/providers/Microsoft.Resources/deployments", "2024-03-01")
+
+    def resource_graph(self, query: str) -> list[dict]:
+        """Azure Resource Graph across every subscription the account can read, all pages."""
+        rows, skip = [], None
+        while True:
+            options = {"resultFormat": "objectArray", "$top": 1000, **({"$skipToken": skip} if skip else {})}
+            data = self.post("/providers/Microsoft.ResourceGraph/resources", "2022-10-01",
+                             {"query": query, "options": options})
+            rows += data.get("data") or []
+            skip = data.get("$skipToken")
+            if not skip:
+                return rows
 
     def role_assignments(self, sub: str, principal_id: str) -> list[dict]:
         return self.get(f"/subscriptions/{sub}/providers/Microsoft.Authorization/roleAssignments", "2022-04-01",

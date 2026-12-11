@@ -19,7 +19,7 @@ from nicegui import events, run, ui
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from lzdesigner import azure, bicepparam, compliance, diagram, pricing  # noqa: E402
+from lzdesigner import azure, bicepparam, brownfield, compliance, diagram, pricing  # noqa: E402
 from lzdesigner.catalog import (BACKUP_MODES, BASTION_SKUS, DC_IMAGES, ENVIRONMENTS,  # noqa: E402
                                 NVA_HA_MODES, NVA_VENDOR_SIZES, NVA_VENDORS, REGIONS, RESILIENCE_PRESETS,
                                 VM_SIZES)
@@ -36,6 +36,10 @@ SUBSCRIPTION_FIELDS = [
     ("avd_subscription_id", "Azure Virtual Desktop subscription"),
 ]
 ZONES = ["1", "2", "3"]
+RISK_ICON = {brownfield.HIGH: ("dangerous", "negative"), brownfield.WARN: ("warning", "warning"),
+             brownfield.INFO: ("info", "grey")}
+FINDING_ICON = {"ok": ("check_circle", "positive"), "missing": ("add_circle_outline", "grey"),
+                "different": ("cancel", "negative"), "orphan": ("warning", "warning")}
 REGION_OPTIONS = {k: f"{r.display}  ·  {k}" for k, r in REGIONS.items()}
 STATUS_ICON = {
     compliance.PASS: ("check_circle", "positive"),
@@ -78,6 +82,10 @@ class Designer:
         self.preflight_stale = False
         self.preflight_running = False
         self.device_message = ""
+        # Brownfield: the deployment the design was imported from, and the tenant's VNets
+        self.baseline: brownfield.Deployment | None = None
+        self.vnets: list[brownfield.Vnet] | None = None
+        self.vnets_loading = False
         # Pricing
         self.price_book = pricing.PriceBook()
 
@@ -213,6 +221,7 @@ class Designer:
             lambda: (self.manual_addresses.refresh(), self.spokes_view.refresh(), self.changed()))
         ui.input("Base network (/16)", placeholder="10.145.0.0/16").bind_value(c, "network_base") \
             .bind_enabled_from(c, "auto_addressing").on_value_change(self.changed).props("outlined dense").classes("w-full")
+        self.free_space_view()
         self.manual_addresses()
         self.section("Workload spokes")
         ui.label("Each spoke gets its own VNet, NSG (baseline + your rules), route to the NVAs and hub peering.") \
@@ -223,6 +232,46 @@ class Designer:
         self.lock("enable_nat_gateway", ui.switch("NAT Gateway for Internet egress").bind_value(c, "enable_nat_gateway")
                   .on_value_change(self.changed))
         ui.label("Gives the NVAs a fixed public egress IP. Azure default outbound access is retired.").classes("lz-hint")
+
+    @ui.refreshable
+    def free_space_view(self) -> None:
+        if not self.arm:
+            return
+        with ui.row().classes("items-center gap-2"):
+            ui.button("Find free address space", icon="travel_explore", on_click=self.find_free_space) \
+                .props("flat dense no-caps").bind_enabled_from(self.cfg, "auto_addressing")
+            ui.label("A /16 whose whole plan overlaps no VNet in your tenant.").classes("lz-hint")
+
+    async def find_free_space(self) -> None:
+        vnets = await self.load_vnets()
+        if vnets is None:
+            return
+        base = brownfield.suggest_network_base(self.cfg, vnets)
+        if not base:
+            ui.notify("No free /16 in 10.0.0.0/8 or 172.16.0.0/12 – plan the addresses manually.", type="warning")
+            return
+        if base == self.cfg.network_base:
+            ui.notify(f"{base} is already free of overlaps with the {len(vnets)} VNets in your tenant.", type="positive")
+            return
+        self.cfg.network_base = base
+        self.changed()
+        ui.notify(f"Base network set to {base}: no overlap with the {len(vnets)} VNets in your tenant.", type="positive")
+
+    async def load_vnets(self, refresh: bool = False) -> list[brownfield.Vnet] | None:
+        """The tenant's VNets (Azure Resource Graph), cached until refreshed or signed out."""
+        if not self.arm:
+            return None
+        if self.vnets is None or refresh:
+            self.vnets_loading = True
+            self.export_view.refresh()
+            try:
+                self.vnets = await run.io_bound(brownfield.vnet_inventory, self.arm)
+            except Exception as e:  # noqa: BLE001 – show API problems to the user
+                ui.notify(f"Could not list VNets: {e}", type="negative")
+            finally:
+                self.vnets_loading = False
+            self.export_view.refresh()
+        return self.vnets
 
     @ui.refreshable
     def manual_addresses(self) -> None:
@@ -597,10 +646,13 @@ class Designer:
             self.account_view.refresh()
             self.subscription_fields.refresh()
             self.azure_view.refresh()
+            self.free_space_view.refresh()
+            self.export_view.refresh()
 
         with ui.dialog() as dlg, ui.card().style("min-width: 520px"):
             ui.label("Sign in to Azure").classes("text-lg font-semibold")
-            ui.label("Read-only: lists subscriptions and runs pre-flight checks. The designer stores no tokens.") \
+            ui.label("Read-only: lists subscriptions, imports deployed designs and runs pre-flight checks. "
+                     "The designer stores no tokens.") \
                 .classes("lz-hint")
             options = {"cli": "Use my Azure CLI session (az login)",
                        "browser": "Sign in with a browser",
@@ -619,10 +671,12 @@ class Designer:
         dlg.open()
 
     def sign_out(self) -> None:
-        self.arm, self.account, self.subscriptions, self.preflight = None, None, [], None
+        self.arm, self.account, self.subscriptions, self.preflight, self.vnets = None, None, [], None, None
         self.account_view.refresh()
         self.subscription_fields.refresh()
         self.azure_view.refresh()
+        self.free_space_view.refresh()
+        self.export_view.refresh()
         ui.notify("Signed out – the designer kept no tokens.")
 
     async def run_preflight(self) -> None:
@@ -649,11 +703,14 @@ class Designer:
             ui.label("Pre-flight checks").classes("lz-section").style("margin:0")
             ui.space()
             if self.arm:
+                ui.button("Import from Azure", icon="cloud_download", on_click=self.open_import) \
+                    .props("flat dense no-caps")
                 ui.button("Run checks", icon="play_arrow", on_click=self.run_preflight) \
                     .props("flat dense no-caps").set_enabled(not self.preflight_running)
         if not self.arm:
             ui.label("Sign in to check this design against your tenant: existing VNet overlap, Network Watchers, "
-                     "EncryptionAtHost, VM size/zone availability, vCPU quota and your deploy permissions.") \
+                     "EncryptionAtHost, VM size/zone availability, vCPU quota and your deploy permissions – or to "
+                     "import a landing zone that is already deployed.") \
                 .classes("lz-hint")
             ui.button("Sign in to Azure", icon="login", on_click=self.open_sign_in).props("outline no-caps dense")
             return
@@ -834,6 +891,7 @@ class Designer:
         if issues:
             ui.label(f"Fix {len(issues)} input issue(s) before writing {param_file} – see the panel on the right.") \
                 .classes("text-negative text-sm")
+        self.changes_view()
         with ui.row().classes("w-full no-wrap"):
             ui.input("GitHub environment (= parameter file name)").bind_value(c, "github_environment") \
                 .on("blur", self.export_view.refresh).props("outlined dense").classes("w-72")
@@ -906,6 +964,171 @@ class Designer:
                 ui.button("Write", on_click=do_write).props("unelevated")
         dialog.open()
 
+    def after_load(self) -> None:
+        """Rebuild the views built from values or object lists, which don't follow bindings."""
+        for view in (self.identity_regions_view, self.resilience_cards, self.manual_addresses,
+                     self.spokes_view, self.firewall_view, self.subscription_fields):
+            view.refresh()
+        self.changed()
+
+    def open_import(self) -> None:
+        """Find landing zone deployments on a subscription and load one as the design."""
+        state: dict = {"sub": self.cfg.subscription_id or None, "found": None}
+        opts = {s["subscriptionId"]: f"{s['displayName']}  ·  {s['subscriptionId']}" for s in self.subscriptions
+                if s.get("state") == "Enabled"}
+        if state["sub"] not in opts:
+            state["sub"] = None
+
+        async def search():
+            if not state["sub"]:
+                return
+            state["found"] = "loading"
+            results.refresh()
+            try:
+                state["found"] = await run.io_bound(brownfield.find_deployments, self.arm, state["sub"])
+            except Exception as e:  # noqa: BLE001 – show API problems to the user
+                state["found"] = str(e)
+            results.refresh()
+
+        async def load(dep: brownfield.Deployment):
+            cfg, notes = brownfield.config_from_parameters(dep.parameters, base=self.cfg)
+            self.cfg.__dict__.update(cfg.__dict__)
+            self.baseline = dep
+            dlg.close()
+            self.after_load()
+            ui.notify(f"Imported {dep.name}: the Export tab shows what the next deployment would change.",
+                      type="positive")
+            if notes:
+                with ui.dialog() as nd, ui.card().style("max-width: 640px"):
+                    ui.label(f"Imported {dep.name}").classes("text-lg font-semibold")
+                    for n in notes:
+                        with ui.row().classes("no-wrap items-start gap-2"):
+                            ui.icon("info", color="primary", size="18px")
+                            ui.label(n).classes("text-sm")
+                    ui.button("OK", on_click=nd.close).props("unelevated")
+                nd.open()
+            await self.load_vnets(refresh=True)
+
+        @ui.refreshable
+        def results():
+            found = state["found"]
+            if found is None:
+                return
+            if found == "loading":
+                with ui.row().classes("items-center"):
+                    ui.spinner(size="sm")
+                    ui.label("Reading the deployment history…").classes("text-sm")
+                return
+            if isinstance(found, str):
+                ui.label(f"Could not read deployments: {found}").classes("text-negative text-sm")
+                return
+            if not found:
+                ui.label("No landing zone deployments on this subscription. Deploy main.bicep to it first, or "
+                         "choose the connectivity subscription.").classes("lz-hint")
+                return
+            for i, dep in enumerate(found):
+                with ui.row().classes("w-full no-wrap items-center gap-3"):
+                    ui.icon("check_circle" if dep.state == "Succeeded" else "error_outline",
+                            color="positive" if dep.state == "Succeeded" else "warning", size="20px")
+                    with ui.column().classes("gap-0 grow"):
+                        ui.label(f"{dep.name}{'  ·  latest' if i == 0 else ''}").classes("text-sm font-medium")
+                        ui.label(f"{dep.timestamp[:16].replace('T', ' ')} UTC · {dep.state} · {dep.summary}") \
+                            .classes("lz-hint")
+                    ui.button("Load", on_click=lambda d=dep: load(d)).props("outline dense no-caps")
+
+        with ui.dialog() as dlg, ui.card().style("min-width: 640px"):
+            ui.label("Import a deployed landing zone").classes("text-lg font-semibold")
+            ui.label("Azure keeps the parameters of every deployment of main.bicep. Pick the connectivity "
+                     "subscription to rebuild the design from one, then compare your changes against it before "
+                     "deploying. Read-only.").classes("lz-hint")
+            with ui.row().classes("w-full no-wrap items-center"):
+                ui.select(opts, label="Connectivity subscription", value=state["sub"], with_input=True,
+                          on_change=lambda e: (state.update(sub=e.value), search())[1]) \
+                    .props("outlined dense").classes("grow")
+                ui.button(icon="refresh", on_click=search).props("flat dense")
+            results()
+            if self.baseline:
+                ui.label(f"Comparing against {self.baseline.name} now.").classes("lz-hint")
+            with ui.row():
+                ui.button("Close", on_click=dlg.close).props("flat")
+        dlg.open()
+        if state["sub"]:
+            ui.timer(0.1, search, once=True)
+
+    def stop_comparing(self) -> None:
+        self.baseline = None
+        self.export_view.refresh()
+
+    def changes_view(self) -> None:
+        """Export tab: what deploying the design would change against the imported deployment."""
+        dep = self.baseline
+        if not dep:
+            if self.arm:
+                ui.label("Import the deployed landing zone (Import from Azure, right) to see what this design "
+                         "would change before you deploy it.").classes("lz-hint")
+            return
+        changes = brownfield.compare(dep.parameters, self.cfg)
+        with ui.card().props("flat bordered").classes("w-full q-pa-sm"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                ui.label("Changes against Azure").classes("lz-section").style("margin:0")
+                ui.space()
+                ui.button(icon="close", on_click=self.stop_comparing).props("flat dense round size=sm") \
+                    .props('title="Stop comparing"')
+            ui.label(f"Compared with {dep.name} ({dep.timestamp[:10]}) on {dep.subscription_id}.").classes("lz-hint")
+            high = sum(c.risk == brownfield.HIGH for c in changes)
+            if not changes:
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("check_circle", color="positive", size="18px")
+                    ui.label("No changes: deploying this design keeps the landing zone as it is.").classes("text-sm")
+            else:
+                with ui.row().classes("items-center gap-2"):
+                    for risk, color, word in ((brownfield.HIGH, "negative", "need care"),
+                                              (brownfield.WARN, "warning", "to check"),
+                                              (brownfield.INFO, "grey", "in place")):
+                        n = sum(c.risk == risk for c in changes)
+                        if n:
+                            ui.badge(f"{n} {word}", color=color)
+                if high:
+                    ui.label("Changes marked red are rejected by Azure or replace running resources. Plan them, "
+                             "or undo them here.").classes("text-negative text-xs")
+                with ui.column().classes("w-full gap-1").style("max-height: 320px; overflow:auto"):
+                    for ch in changes:
+                        icon, color = RISK_ICON[ch.risk]
+                        with ui.row().classes("w-full no-wrap items-start gap-2"):
+                            ui.icon(icon, color=color, size="18px")
+                            with ui.column().classes("gap-0"):
+                                ui.label(f"{ch.area} · {ch.what}: {brownfield.format_value(ch.deployed)} → "
+                                         f"{brownfield.format_value(ch.designed)}").classes("text-sm font-medium")
+                                if ch.note:
+                                    ui.label(ch.note).classes("lz-hint")
+            self.inventory_view()
+
+    def inventory_view(self) -> None:
+        with ui.row().classes("w-full items-center q-mt-sm"):
+            ui.label("Networks in Azure").classes("text-sm font-semibold")
+            ui.space()
+            if self.arm:
+                ui.button("Refresh", icon="refresh", on_click=lambda: self.load_vnets(refresh=True)) \
+                    .props("flat dense no-caps").set_enabled(not self.vnets_loading)
+        if self.vnets_loading:
+            with ui.row().classes("items-center"):
+                ui.spinner(size="sm")
+                ui.label("Reading VNets (Azure Resource Graph)…").classes("text-sm")
+            return
+        if self.vnets is None:
+            ui.label("Sign in to compare the design's VNets with Azure." if not self.arm else
+                     "Press Refresh to compare the design's VNets with Azure.").classes("lz-hint")
+            return
+        findings = brownfield.inventory(self.cfg, self.vnets)
+        with ui.column().classes("w-full gap-1").style("max-height: 260px; overflow:auto"):
+            for f in findings:
+                icon, color = FINDING_ICON[f.status]
+                with ui.row().classes("w-full no-wrap items-start gap-2"):
+                    ui.icon(icon, color=color, size="18px")
+                    with ui.column().classes("gap-0"):
+                        ui.label(f.name).classes("text-sm font-medium")
+                        ui.label(f.detail).classes("lz-hint")
+
     def open_upload(self) -> None:
         async def handle(e: events.UploadEventArguments):
             try:
@@ -914,11 +1137,7 @@ class Designer:
                 ui.notify(f"Could not load project: {ex}", type="negative")
                 return
             dialog.close()
-            # views built from values or object lists don't follow bindings: rebuild them for the new project
-            for view in (self.identity_regions_view, self.resilience_cards, self.manual_addresses,
-                         self.spokes_view, self.firewall_view, self.subscription_fields):
-                view.refresh()
-            self.changed()
+            self.after_load()
             ui.notify("Project loaded", type="positive")
 
         with ui.dialog() as dialog, ui.card():

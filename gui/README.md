@@ -12,6 +12,7 @@ A simple front end for this Bicep landing zone. It is ported from the [Terraform
 - **lets you add workload spokes** with their own NSG rules,
 - **estimates the monthly cost in euro** as you choose (bundled EUR baseline, or live prices from the Azure Retail Prices API),
 - **signs in to Azure (optional)** to pick subscriptions and run **pre-flight checks** against your tenant,
+- **imports a landing zone that's already deployed** and shows what your changes would do to it before you deploy (brownfield),
 - **prepares the deployment pipeline**: the bootstrap command and the repository variables for the approval-gated GitHub Actions workflow.
 
 The complexity stays in the Bicep templates and the rules engine. The front end only asks for decisions.
@@ -72,6 +73,24 @@ Alongside the diagram:
 
   Click a result to jump to the tab that fixes it.
 
+## Brownfield: start from what's in Azure
+
+After *Sign in to Azure*, **Import from Azure** (pre-flight panel) lists the landing zone deployments on the connectivity subscription. Azure keeps the parameters of every `az deployment sub create`, so the designer rebuilds the design from them exactly. Nothing is guessed from resources. Your frameworks, GitHub settings and spoke labels are kept, because Azure doesn't store them. The designer lists anything it can't carry over, such as a parameter it doesn't manage.
+
+The Export tab then shows **Changes against Azure**: what deploying the current design would change, before you write the parameter file.
+
+- **Red**: Azure rejects the change, or it replaces running resources. For example, a different firewall vendor or licence (new image on an existing VM), a VM moving zone, a different admin username or SSH key, a re-addressed VNet or renamed subnet, a backup vault's redundancy (DORA asks for geo-redundant), a smaller disk, a Bastion downgrade, or a new prefix, environment or region (a second landing zone next to the first).
+- **Amber**: needs a plan. VMs resized (restart), the egress IP changing, a spoke or region removed (deployments are incremental, so it stays in Azure), or a setting the designer doesn't manage going back to its default.
+- **Grey**: applied in place.
+
+Under it, **Networks in Azure** compares the design's VNets with the tenant's, found with one Azure Resource Graph query. Each VNet is shown as matching, not deployed yet, or different (address space or subscription). It also lists VNets an earlier design left behind, such as a spoke removed from the parameters.
+
+For a new landing zone in a busy tenant, **Find free address space** (Network tab) picks the first /16 whose whole plan, every identity region included, overlaps no VNet you can see.
+
+![Changes against Azure: a firewall vendor change marked red, an unmanaged setting, and a spoke VNet left behind by an earlier design](../docs/images/designer-brownfield.png)
+
+Everything is read-only: deployment history, Resource Graph and the pre-flight calls need Reader on the subscriptions.
+
 The header shows a score per framework and a **Ready to export** state once there are no input issues and no unmet required controls. *What needs attention* jumps to the tab to fix.
 
 ## Screenshots
@@ -126,8 +145,9 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/bicepparam.py` | `.bicepparam` renderer: maps each field to its `main.bicep` parameter |
 | `lzdesigner/pricing.py` | Cost estimate: bundled baseline + live Azure Retail Prices |
 | `lzdesigner/azure.py` | Optional sign-in (CLI / browser / device code) and read-only pre-flight checks |
+| `lzdesigner/brownfield.py` | Import from a deployment, change risk against Azure, VNet inventory, free address space |
 | `lzdesigner/demo.py` | Fictional tenant for demos and UI tests (`LZDESIGNER_DEMO=1`) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, pricing incl. a mocked Retail API, the bootstrap script in dry-run, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 
@@ -144,8 +164,8 @@ The integration and pipeline tests need the Bicep CLI on `PATH` (`az bicep insta
 ## Adding a Bicep parameter
 
 1. Add it to `main.bicep` (and to the validation in `lib/validation.bicep` if it has rules).
-2. Add the field to `LandingZoneConfig` and to a section in `bicepparam.SECTIONS`.
+2. Add the field to `LandingZoneConfig` and to a section in `bicepparam.SECTIONS`. Brownfield import picks it up from there; add a risk to `brownfield.RISKS` if Azure can't change it in place.
 3. Add a control on the relevant tab in `app.py`, and a matching check in `validation.py`.
 4. If it's governed, add or extend a control in `compliance.py`.
 
-`tests/test_bicepparam.py` fails if a `main.bicep` parameter isn't covered by the designer (or deliberately listed in `NOT_EXPOSED`).
+`tests/test_bicepparam.py` fails if a `main.bicep` parameter isn't covered by the designer (or deliberately listed in `NOT_EXPOSED`), and `tests/test_brownfield.py` if the import doesn't handle it.
