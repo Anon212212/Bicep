@@ -1,0 +1,13 @@
+# Compiled templates and parameters
+*.json
+!bicepconfig.json
+!tests/bicepconfig.json
+!.vscode/*.json
+
+# Temporary files from scripts/bicep-eval.sh
+.bicep-eval.*/
+
+# What-if output from local runs
+what-if*.txt
+
+__pycache__/

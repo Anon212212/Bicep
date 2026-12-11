@@ -1,0 +1,19 @@
+# PSRule for Azure: expands the .bicepparam files into resources and checks
+# them against the Well-Architected rules (.github/workflows/bicep.yml).
+configuration:
+  AZURE_BICEP_FILE_EXPANSION: true
+  AZURE_BICEP_PARAMS_FILE_EXPANSION: true
+  AZURE_BICEP_FILE_EXPANSION_TIMEOUT: 30
+  AZURE_DEPLOYMENT_NONSENSITIVE_PARAMETER_NAMES:
+    - nvaFortigateLicenseTokensSecretName
+    - nvaPaloAltoBootstrapAccessKeySecretName
+
+input:
+  pathIgnore:
+    - "**"
+    - "!environments/**/*.bicepparam"
+
+rule:
+  exclude:
+    # Flow-log storage needs shared keys for Traffic Analytics (as in the Terraform landing zone).
+    - Azure.Storage.LocalAuth

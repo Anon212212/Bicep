@@ -1,0 +1,26 @@
+{
+  "analyzers": {
+    "core": {
+      "enabled": true,
+      "rules": {
+        "adminusername-should-not-be-literal": { "level": "error" },
+        "no-hardcoded-env-urls": { "level": "error" },
+        "outputs-should-not-contain-secrets": { "level": "error" },
+        "protect-commandtoexecute-secrets": { "level": "error" },
+        "secure-parameter-default": { "level": "error" },
+        "secure-params-in-nested-deploy": { "level": "error" },
+        "secure-secrets-in-params": { "level": "error" },
+        "use-secure-value-for-secure-inputs": { "level": "error" },
+        "use-stable-vm-image": { "level": "error" },
+        "no-unused-params": { "level": "error" },
+        "no-unused-vars": { "level": "error" },
+        "no-unused-imports": { "level": "error" },
+        "use-safe-access": { "level": "error" },
+        "use-resource-symbol-reference": { "level": "warning" },
+        "simplify-interpolation": { "level": "warning" },
+        "use-parent-property": { "level": "warning" },
+        "prefer-unquoted-property-names": { "level": "warning" }
+      }
+    }
+  }
+}
