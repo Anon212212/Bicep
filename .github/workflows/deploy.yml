@@ -128,17 +128,18 @@ jobs:
             --location "$LOCATION" \
             --template-file main.bicep \
             --parameters "$PARAM_FILE" \
-            --exclude-change-types Ignore NoChange \
-            > what-if.txt
-          { echo "### Deploying – \`$PARAM_FILE\`"; echo '```'; grep -E '^Resource changes:' what-if.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            --no-pretty-print --output json > what-if.json
+          PYTHONPATH=gui python3 -m lzdesigner.deploy summary what-if.json \
+            --title "Deploying – \`$PARAM_FILE\`" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: deploy-what-if-${{ github.sha }}
-          path: what-if.txt
+          path: what-if.json
           retention-days: 90
 
       - name: Deploy
+        id: deploy
         run: |
           az deployment sub create \
             --name "lz-${GITHUB_SHA::12}" \
@@ -148,8 +149,28 @@ jobs:
             --query properties.outputs -o json > outputs.json
           echo "Deployment lz-${GITHUB_SHA::12} succeeded."
 
+      # The as-built document: design, trace to the HLD (environments/<env>.design.json),
+      # what-if, every resource operation (nested modules included) and the outputs.
+      - name: As-built document
+        if: always() && steps.deploy.outcome != 'skipped'
+        run: |
+          pip install --quiet python-docx==1.2.0 || echo "python-docx unavailable: Markdown only"
+          STATE=$([ -s outputs.json ] && echo Succeeded || echo Failed)
+          PYTHONPATH=gui python3 -m lzdesigner.deploy operations --name "lz-${GITHUB_SHA::12}" > operations.json || true
+          PYTHONPATH=gui python3 -m lzdesigner.asbuilt \
+            --params "$PARAM_FILE" \
+            --what-if what-if.json --operations operations.json --outputs outputs.json \
+            --deployment-name "lz-${GITHUB_SHA::12}" --state "$STATE" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --out as-built
+          cp what-if.json operations.json as-built/ 2>/dev/null || true
+          if [ -s outputs.json ]; then cp outputs.json as-built/; fi
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: deploy-outputs-${{ github.sha }}
-          path: outputs.json
+          name: deploy-as-built-${{ github.sha }}
+          path: |
+            outputs.json
+            as-built/
           retention-days: 90

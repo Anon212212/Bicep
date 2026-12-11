@@ -196,6 +196,9 @@ class LandingZoneConfig:
     github_repo: str = ""                    # OWNER/REPO
     github_environment: str = "production"   # protected GitHub environment = parameter file name
 
+    # --- high-level design (designer helper) ----------------------------------
+    hld: dict = field(default_factory=dict)  # hld.HldExtraction.to_dict() of the imported HLD, for traceability
+
     # ------------------------------------------------------------------ helpers
     @property
     def region(self):

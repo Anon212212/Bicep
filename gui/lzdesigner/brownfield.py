@@ -133,21 +133,9 @@ def _rules(items) -> list[NsgRule]:
                     protocol=r.get("protocol") or "Tcp") for r in items or []]
 
 
-def config_from_parameters(params: dict[str, Any],
-                           base: LandingZoneConfig | None = None) -> tuple[LandingZoneConfig, list[str]]:
-    """Rebuild a design from deployed main.bicep parameters.
-
-    Designer-only settings Azure doesn't know (frameworks, GitHub repo and
-    environment, spoke labels) come from `base` when given. Returns the design
-    and notes on anything the designer can't carry over.
-    """
-    cfg = LandingZoneConfig()
-    notes: list[str] = []
-    if base is not None:
-        cfg.frameworks = list(base.frameworks)
-        cfg.github_repo, cfg.github_environment = base.github_repo, base.github_environment
-    labels = {sp.key: sp.description for sp in (base.spokes if base else [])}
-
+def apply_parameters(cfg: LandingZoneConfig, params: dict[str, Any], labels: dict[str, str],
+                     notes: list[str]) -> None:
+    """Set the design fields for main.bicep parameter values (shared with the HLD import)."""
     for param, value in params.items():
         if param in PIPELINE:
             continue
@@ -190,15 +178,9 @@ def config_from_parameters(params: dict[str, Any],
         else:
             setattr(cfg, fld, value if value is not None else "")
 
-    if "enableDnsResolver" not in params:
-        cfg.enable_dns_resolver, cfg.private_dns_zones = False, []
-        notes.append("This deployment predates the DNS Private Resolver, so it's off in the imported design. Switch it "
-                     "on (Network tab) to see what it would change.")
-    missing = [p for p in FIELD_FOR if p not in params and p not in OMITTED and p not in INTRODUCED_LATER]
-    if missing:
-        notes.append(f"Not recorded in the deployment, so the designer's defaults are used: {', '.join(missing)}.")
 
-    # Designer helpers: the /16 the hub sits in, and whether the automatic plan reproduces the deployed one.
+def settle_addressing(cfg: LandingZoneConfig, notes: list[str], source: str = "deployed") -> None:
+    """Set the designer helpers: the /16 the hub sits in, and whether the automatic plan reproduces the design's."""
     try:
         hub = ipaddress.IPv4Network(cfg.hub_address_space, strict=False)
         a, b = str(hub.network_address).split(".")[:2]
@@ -209,8 +191,36 @@ def config_from_parameters(params: dict[str, Any],
     except ValueError:
         cfg.auto_addressing = False
     if not cfg.auto_addressing:
-        notes.append("The deployed address plan doesn't follow the automatic layout, so manual addressing is on "
-                     "(Network tab) to keep every address space as deployed.")
+        notes.append(f"The {source} address plan doesn't follow the automatic layout, so manual addressing is on "
+                     f"(Network tab) to keep every address space as {source}.")
+
+
+def config_from_parameters(params: dict[str, Any],
+                           base: LandingZoneConfig | None = None) -> tuple[LandingZoneConfig, list[str]]:
+    """Rebuild a design from deployed main.bicep parameters.
+
+    Designer-only settings Azure doesn't know (frameworks, GitHub repo and
+    environment, spoke labels) come from `base` when given. Returns the design
+    and notes on anything the designer can't carry over.
+    """
+    cfg = LandingZoneConfig()
+    notes: list[str] = []
+    if base is not None:
+        cfg.frameworks = list(base.frameworks)
+        cfg.github_repo, cfg.github_environment = base.github_repo, base.github_environment
+    labels = {sp.key: sp.description for sp in (base.spokes if base else [])}
+
+    apply_parameters(cfg, params, labels, notes)
+
+    if "enableDnsResolver" not in params:
+        cfg.enable_dns_resolver, cfg.private_dns_zones = False, []
+        notes.append("This deployment predates the DNS Private Resolver, so it's off in the imported design. Switch it "
+                     "on (Network tab) to see what it would change.")
+    missing = [p for p in FIELD_FOR if p not in params and p not in OMITTED and p not in INTRODUCED_LATER]
+    if missing:
+        notes.append(f"Not recorded in the deployment, so the designer's defaults are used: {', '.join(missing)}.")
+
+    settle_addressing(cfg, notes)
     cfg.resilience = cfg.matching_preset()
     if base is None:
         notes.append("Compliance frameworks aren't stored in Azure: switch NIS2 or DORA on again on the "
