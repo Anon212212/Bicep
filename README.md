@@ -2,13 +2,14 @@
 
 **An Azure landing zone in Bicep:** a hub & spoke network with a highly available firewall, tier-0 identity in its own subscription and workloads in their own subscriptions. Guardrails from the **Azure Well-Architected Framework**, **NIS2** and **DORA** are built into the code.
 
-It is the Bicep port of [Anon212212/LandingZones](https://github.com/Anon212212/LandingZones) (Terraform). It deploys the same architecture with the same CAF names and addresses, and the same guardrails, validation rules, firewall vendors and HA modes. It has its own passwordless pipeline. The Terraform repo's GUI designer is not part of this port.
+It is the Bicep port of [Anon212212/LandingZones](https://github.com/Anon212212/LandingZones) (Terraform). It deploys the same architecture with the same CAF names and addresses, and the same guardrails, validation rules, firewall vendors and HA modes. It has its own passwordless pipeline, and the same [Landing Zone Designer](gui/README.md) GUI, which writes the `.bicepparam` file for you.
 
 ## Contents
 
 - [What you get](#what-you-get)
 - [Architecture](#architecture)
 - [Getting started](#getting-started)
+- [Landing Zone Designer (GUI)](#landing-zone-designer-gui)
 - [Deployment pipeline](#deployment-pipeline)
 - [Tests and guardrails](#tests-and-guardrails)
 - [Third-party firewalls for client subscriptions](#third-party-firewalls-for-client-subscriptions)
@@ -157,6 +158,22 @@ az deployment sub create --location northeurope \
 
 Invalid input fails before anything is created, with every broken rule listed, for example: `Invalid landing zone parameters: nvaZones needs at least two distinct zones for an HA firewall pair. | ...`.
 
+## Landing Zone Designer (GUI)
+
+![Landing Zone Designer: settings on the left, framework scores and the live architecture on the right](docs/images/designer-overview.png)
+
+Instead of editing the parameter file by hand, you can design the landing zone in a browser. You pick options from dropdowns and presets, and the designer draws the architecture live, validates every input, locks the settings NIS2 and DORA require, and estimates the monthly cost. It then writes `environments/<env>.bicepparam`, with the deploy commands and the bootstrap command for the pipeline.
+
+```bash
+pip install -r gui/requirements.txt
+```
+
+```bash
+python gui/app.py
+```
+
+It opens http://localhost:8080. See [gui/README.md](gui/README.md) for the workflow, the optional Azure sign-in and pre-flight checks, and how its guardrails map to WAF, NIS2 and DORA. It also opens project files (`landingzone.json`) saved by the Terraform repo's designer.
+
 ## Deployment pipeline
 
 | Workflow | Trigger | What it does |
@@ -193,6 +210,7 @@ It needs no Azure credentials and runs:
 4. **Guardrails** (`tests/guardrails.py`) over the compiled templates and every nested module. Key Vaults use RBAC, purge protection and 90-day soft delete. Storage has TLS 1.2 and no public access. VMs use Trusted Launch, platform patching and SSH keys only. NSGs allow no inbound from the Internet and end in deny-all. Subnets have no implicit outbound access. Custom roles have no wildcards. Secrets are `@secure()` and never output. Backups have soft delete and immutability. Diagnostics and delete locks are present, and resource groups are tagged. Each check must match at least one resource, so it can't pass by finding nothing.
 5. A **dry run of `pre-deploy.sh`** against the example environment.
 6. **shellcheck** on the scripts.
+7. The **designer's tests** (`gui/tests`, when pytest is installed). Among them, every generated parameter file must build and pass `lib/validation.bicep`, and every mistake the designer rejects must also be rejected by Bicep.
 
 See [docs/well-architected.md](docs/well-architected.md) for how each control maps to the WAF pillars, NIS2 and DORA.
 
@@ -269,6 +287,7 @@ scripts/
   bicep-eval.sh                evaluates lib functions offline
   vip-owner.sh                 which active-standby firewall holds the VIP
 tests/                         run.sh, lib unit tests (bicep test), guardrails.py
-docs/                          well-architected.md, identity.md
+gui/                           Landing Zone Designer (NiceGUI): writes environments/<env>.bicepparam
+docs/                          well-architected.md, identity.md, designer screenshots
 .github/workflows/             bicep.yml (checks), deploy.yml (what-if / deploy)
 ```

@@ -9,6 +9,7 @@
 #   4. Well-Architected / NIS2 / DORA guardrails over the compiled templates
 #   5. pre-deploy plan for the example environment (dry run, no Azure)
 #   6. shellcheck, when installed
+#   7. the designer's tests (gui/tests), when pytest is installed
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -57,6 +58,14 @@ fi
 if command -v shellcheck >/dev/null 2>&1; then
   step "shellcheck"
   if shellcheck scripts/*.sh tests/*.sh; then echo "  ok"; else FAILED+=("shellcheck"); fi
+fi
+
+if python3 -c 'import pytest' >/dev/null 2>&1; then
+  step "Designer (gui/tests)"
+  # -p no:cacheprovider: leave no .pytest_cache in the repo
+  python3 -m pytest gui/tests -q -p no:cacheprovider || FAILED+=("designer tests")
+else
+  step "Designer (gui/tests): skipped, pytest not installed (pip install -r gui/requirements-dev.txt)"
 fi
 
 echo

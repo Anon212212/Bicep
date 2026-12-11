@@ -11,3 +11,9 @@
 what-if*.txt
 
 __pycache__/
+.pytest_cache/
+.venv/
+
+# Designer: the project file it saves (covered by *.json), and leftovers of its tests
+landingzone.json
+environments/.designer-test-*.bicepparam

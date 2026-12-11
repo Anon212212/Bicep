@@ -21,13 +21,14 @@ usage() {
   cat <<USAGE
 Usage: $0 --connectivity-sub GUID --identity-sub GUID --github-repo OWNER/REPO
           [--shared-sub GUID] [--prod-sub GUID] [--avd-sub GUID]
-          [--environment production] [--name-prefix lz-pipeline] [--dry-run]
+          [--environment production] [--location northeurope]
+          [--name-prefix lz-pipeline] [--dry-run]
 USAGE
   exit 1
 }
 
 CONN_SUB="" ID_SUB="" SHARED_SUB="" PROD_SUB="" AVD_SUB="" REPO=""
-GH_ENV="production" PREFIX="lz-pipeline" DRY_RUN=0
+GH_ENV="production" LOCATION="northeurope" PREFIX="lz-pipeline" DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --connectivity-sub) CONN_SUB="$2"; shift 2 ;;
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --avd-sub) AVD_SUB="$2"; shift 2 ;;
     --github-repo) REPO="$2"; shift 2 ;;
     --environment) GH_ENV="$2"; shift 2 ;;
+    --location) LOCATION="$2"; shift 2 ;;
     --name-prefix) PREFIX="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage ;;
@@ -124,6 +126,7 @@ cat <<OUT
   AZURE_AVD_SUBSCRIPTION_ID           ${AVD_SUB:-<unused>}
   NVA_ADMIN_SSH_PUBLIC_KEY            <your NVA admin public key>
   LZ_ENVIRONMENT                      $GH_ENV
+  LZ_LOCATION                         $LOCATION
 
 Then create the GitHub environment '$GH_ENV' with required reviewers
 (Settings → Environments) so every deployment needs an approval.

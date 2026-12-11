@@ -3,7 +3,8 @@ name: bicep
 # Offline checks on every pull request and push: no Azure sign-in needed.
 #   build + lint every template · build every parameter file · lib unit tests
 #   (bicep test) · Well-Architected / NIS2 / DORA guardrails · pre-deploy dry
-#   run · shellcheck. PSRule for Azure runs report-only.
+#   run · shellcheck · the designer's tests (gui/tests). PSRule for Azure runs
+#   report-only.
 
 on:
   pull_request:
@@ -33,6 +34,9 @@ jobs:
           chmod +x bicep
           sudo mv bicep /usr/local/bin/bicep
           bicep --version
+
+      - name: Install designer test requirements
+        run: pip install -r gui/requirements-dev.txt
 
       - name: Run all checks
         run: tests/run.sh

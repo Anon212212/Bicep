@@ -36,6 +36,12 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$PARAM_FILE" ]] || { echo "usage: $0 <file.bicepparam> [--read-only] [--dry-run]" >&2; exit 1; }
 
+# Fail before touching Azure if main.bicep would reject the parameters anyway.
+if ! ERRORS="$(python3 "$SCRIPT_DIR/lz_plan.py" --validate "$PARAM_FILE")"; then
+  echo "pre-deploy: $PARAM_FILE breaks these landing zone rules:" >&2
+  while IFS= read -r line; do echo "  - $line"; done <<<"$ERRORS" >&2
+  exit 1
+fi
 PLAN="$(python3 "$SCRIPT_DIR/lz_plan.py" "$PARAM_FILE")"
 WORK="$(umask 077; mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

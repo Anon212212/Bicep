@@ -2,6 +2,7 @@
 """Work out what a landing-zone deployment needs before it runs.
 
     python3 scripts/lz_plan.py environments/production.bicepparam
+    python3 scripts/lz_plan.py --validate environments/production.bicepparam
 
 Resolves the parameters (the .bicepparam values over main.bicep's defaults),
 derives every name with the same Bicep functions the templates use (lib/*.bicep,
@@ -11,6 +12,9 @@ evaluated offline by scripts/bicep-eval.sh) and prints a JSON plan:
   marketplace      image whose terms to accept (third-party firewalls)
   vip              where the active-standby floating VIP lives (to keep it there)
   networkWatchers  subscription/region pairs that need Network Watcher
+
+--validate prints the parameter errors lib/validation.bicep finds (the same
+check main.bicep runs with fail()), one per line, and exits 1 if there are any.
 
 No Azure sign-in is needed: scripts/pre-deploy.sh acts on the plan.
 """
@@ -78,6 +82,29 @@ def bicep_eval(lines):
     if out.returncode != 0:
         sys.exit(out.stderr)
     return json.loads(out.stdout)
+
+
+VALIDATION_KEYS = [
+    "orgPrefix", "connectivitySubscriptionId", "identitySubscriptionId", "sharedServicesSubscriptionId",
+    "productionSubscriptionId", "avdSubscriptionId", "spokes", "hubAddressSpace", "identityRegions",
+    "dcAdminUsername", "nvaZones", "nvaVendor", "nvaHaMode", "nvaLicenseType", "nvaSize", "nvaAdminUsername",
+    "nvaVipNodeIndex", "monthlyBudgetAmount", "alertEmailAddresses", "budgetStartDate",
+]
+
+
+def landing_zone_errors(path):
+    """landingZoneErrors() from lib/validation.bicep over the resolved parameters.
+
+    Assumes the deployment targets the connectivity subscription, as it must.
+    """
+    p = resolve_params(path)
+    p = {k: p[k] for k in VALIDATION_KEYS}
+    p["deploymentSubscriptionId"] = p["connectivitySubscriptionId"]
+    ev = bicep_eval([
+        "import { landingZoneErrors } from 'lib/validation.bicep'",
+        f"param errors = landingZoneErrors(json({lit(json.dumps(p))}))",
+    ])
+    return ev["errors"]
 
 
 def plan(path):
@@ -186,6 +213,11 @@ def plan(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit(f"usage: {sys.argv[0]} <file.bicepparam>")
-    print(json.dumps(plan(sys.argv[1]), indent=2))
+    args = sys.argv[1:]
+    if args[:1] == ["--validate"] and len(args) == 2:
+        errors = landing_zone_errors(args[1])
+        print("\n".join(errors))
+        sys.exit(1 if errors else 0)
+    if len(args) != 1:
+        sys.exit(f"usage: {sys.argv[0]} [--validate] <file.bicepparam>")
+    print(json.dumps(plan(args[0]), indent=2))
