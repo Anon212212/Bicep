@@ -1,0 +1,176 @@
+name: deploy
+
+# What-if on pull requests (read-only identity), deploy on main after approval
+# (protected GitHub environment + deploy identity). Both sign in to Azure with
+# OIDC: no secrets. Inactive until the repository variables from
+# scripts/bootstrap.sh are set.
+
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: landing-zone-${{ vars.LZ_ENVIRONMENT || 'production' }}
+  cancel-in-progress: false
+
+env:
+  PARAM_FILE: environments/${{ vars.LZ_ENVIRONMENT || 'production' }}.bicepparam
+  LOCATION: ${{ vars.LZ_LOCATION || 'northeurope' }}
+  AZURE_CORE_NO_COLOR: "true"
+  AZURE_CORE_ONLY_SHOW_ERRORS: "true"
+  # Read by the parameter file (readEnvironmentVariable).
+  AZURE_CONNECTIVITY_SUBSCRIPTION_ID: ${{ vars.AZURE_CONNECTIVITY_SUBSCRIPTION_ID }}
+  AZURE_IDENTITY_SUBSCRIPTION_ID: ${{ vars.AZURE_IDENTITY_SUBSCRIPTION_ID }}
+  AZURE_SHARED_SUBSCRIPTION_ID: ${{ vars.AZURE_SHARED_SUBSCRIPTION_ID }}
+  AZURE_PROD_SUBSCRIPTION_ID: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+  AZURE_AVD_SUBSCRIPTION_ID: ${{ vars.AZURE_AVD_SUBSCRIPTION_ID }}
+  NVA_ADMIN_SSH_PUBLIC_KEY: ${{ vars.NVA_ADMIN_SSH_PUBLIC_KEY }}
+
+jobs:
+  what-if:
+    name: what-if (pull request)
+    if: github.event_name == 'pull_request' && vars.AZURE_PLAN_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # The read-only identity can't read Key Vault secrets: preview with placeholders.
+      USE_KEY_VAULT_SECRETS: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PLAN_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_CONNECTIVITY_SUBSCRIPTION_ID }}
+
+      - name: Install Bicep
+        run: az bicep install
+
+      # Reads which firewall holds the active-standby VIP so the preview matches.
+      - name: Pre-deploy (read-only)
+        run: scripts/pre-deploy.sh "$PARAM_FILE" --read-only
+
+      - name: What-if
+        run: |
+          az deployment sub what-if \
+            --name "lz-whatif-${GITHUB_RUN_ID}" \
+            --location "$LOCATION" \
+            --template-file main.bicep \
+            --parameters "$PARAM_FILE" \
+            --exclude-change-types Ignore NoChange \
+            > what-if.txt
+          cat what-if.txt
+
+      - name: What-if summary
+        if: always()
+        run: |
+          {
+            echo "### What-if – \`$PARAM_FILE\`"
+            echo '```'
+            grep -E '^Resource changes:' what-if.txt || echo "(no summary line)"
+            echo '```'
+            echo '<details><summary>Full what-if</summary>'
+            echo
+            echo '```'
+            head -c 60000 what-if.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: what-if-pr-${{ github.event.pull_request.number }}
+          path: what-if.txt
+          retention-days: 90
+
+  deploy:
+    name: deploy (main, approved)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AZURE_APPLY_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    # Configure required reviewers on this environment (Settings → Environments).
+    environment: ${{ vars.LZ_ENVIRONMENT || 'production' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_APPLY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_CONNECTIVITY_SUBSCRIPTION_ID }}
+
+      - name: Install Bicep
+        run: az bicep install
+
+      # Key Vaults + generated passwords, Marketplace terms, Network Watcher,
+      # and the live active-standby VIP owner (NVA_VIP_NODE_INDEX).
+      - name: Pre-deploy
+        run: scripts/pre-deploy.sh "$PARAM_FILE"
+
+      # DORA Art. 9 / NIS2 Art. 21: record exactly what is about to change.
+      - name: Record what-if
+        run: |
+          az deployment sub what-if \
+            --name "lz-${GITHUB_SHA::12}" \
+            --location "$LOCATION" \
+            --template-file main.bicep \
+            --parameters "$PARAM_FILE" \
+            --no-pretty-print --output json > what-if.json
+          PYTHONPATH=gui python3 -m lzdesigner.deploy summary what-if.json \
+            --title "Deploying – \`$PARAM_FILE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-what-if-${{ github.sha }}
+          path: what-if.json
+          retention-days: 90
+
+      - name: Deploy
+        id: deploy
+        run: |
+          az deployment sub create \
+            --name "lz-${GITHUB_SHA::12}" \
+            --location "$LOCATION" \
+            --template-file main.bicep \
+            --parameters "$PARAM_FILE" \
+            --query properties.outputs -o json > outputs.json
+          echo "Deployment lz-${GITHUB_SHA::12} succeeded."
+
+      # The as-built document: design, trace to the HLD (environments/<env>.design.json),
+      # what-if, every resource operation (nested modules included) and the outputs.
+      - name: As-built document
+        if: always() && steps.deploy.outcome != 'skipped'
+        run: |
+          pip install --quiet python-docx==1.2.0 || echo "python-docx unavailable: Markdown only"
+          STATE=$([ -s outputs.json ] && echo Succeeded || echo Failed)
+          PYTHONPATH=gui python3 -m lzdesigner.deploy operations --name "lz-${GITHUB_SHA::12}" > operations.json || true
+          PYTHONPATH=gui python3 -m lzdesigner.asbuilt \
+            --params "$PARAM_FILE" \
+            --what-if what-if.json --operations operations.json --outputs outputs.json \
+            --deployment-name "lz-${GITHUB_SHA::12}" --state "$STATE" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --out as-built
+          cp what-if.json operations.json as-built/ 2>/dev/null || true
+          if [ -s outputs.json ]; then cp outputs.json as-built/; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deploy-as-built-${{ github.sha }}
+          path: |
+            outputs.json
+            as-built/
+          retention-days: 90

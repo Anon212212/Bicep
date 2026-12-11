@@ -1,0 +1,19 @@
+# Compiled templates and parameters
+*.json
+!bicepconfig.json
+!tests/bicepconfig.json
+!.vscode/*.json
+
+# Temporary files from scripts/bicep-eval.sh
+.bicep-eval.*/
+
+# What-if output from local runs
+what-if*.txt
+
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Designer: the project file it saves (covered by *.json), and leftovers of its tests
+landingzone.json
+environments/.designer-test-*.bicepparam
