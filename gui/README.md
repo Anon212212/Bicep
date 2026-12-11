@@ -14,6 +14,8 @@ A simple front end for this Bicep landing zone. It is ported from the [Terraform
 - **estimates the monthly cost in euro** as you choose (bundled EUR baseline, or live prices from the Azure Retail Prices API),
 - **signs in to Azure (optional)** to pick subscriptions and run **pre-flight checks** against your tenant,
 - **imports a landing zone that's already deployed** and shows what your changes would do to it before you deploy (brownfield),
+- **imports a high-level design document** (Word, PDF, Markdown) and turns it into the design, with every setting traced to the sentence it came from,
+- **plans and deploys** from the designer (dev and test) or **through the pipeline** (production), and **documents the deployment as it goes**: a journal of every step and an as-built document in Markdown and Word,
 - **prepares the deployment pipeline**: the bootstrap command and the repository variables for the approval-gated GitHub Actions workflow.
 
 The complexity stays in the Bicep templates and the rules engine. The front end only asks for decisions.
@@ -58,7 +60,7 @@ For a desktop window instead of a browser tab, install `pywebview` and run with 
 6. **Security**: NVA SSH key, Bastion SKU, encryption at host, DDoS plan.
 7. **Operations**: alert recipients, log retention, flow logs, budget and its start month, CPU scaling signal.
 8. **Compliance**: switch on NIS2 and/or DORA and review every control and its references.
-9. **Export**: name the GitHub environment and write `environments/<env>.bicepparam` (and `landingzone.json`) to the repo, or download them, plus the draw.io diagram and the compliance report. Deploy from a workstation with the `pre-deploy.sh` / `az deployment sub` commands shown, or fill in the GitHub repo and copy the generated `scripts/bootstrap.sh` command for the pipeline.
+9. **Export**: name the GitHub environment, then **Plan, deploy and document** (below), or download the parameter file, the draw.io diagram, the compliance report and the project file. The commands to deploy by hand and the `scripts/bootstrap.sh` command for the pipeline are shown too.
 
 Alongside the diagram:
 
@@ -95,6 +97,49 @@ A deployment made before the DNS Private Resolver existed imports with the resol
 Everything is read-only: deployment history, Resource Graph and the pre-flight calls need Reader on the subscriptions.
 
 The header shows a score per framework and a **Ready to export** state once there are no input issues and no unmet required controls. *What needs attention* jumps to the tab to fix.
+
+## From a high-level design
+
+**Import HLD** (header) reads a high-level design document and turns it into the design. Nothing is deployed.
+
+1. Upload the HLD: `.docx`, `.pdf`, `.md` or `.txt`.
+2. Choose how to read it:
+   - **Template layout (offline).** For HLDs written with the template: [docs/hld-template.md](../docs/hld-template.md) or [the Word version](../docs/hld-template.docx). It's a normal HLD with a settings table per section. The reader also accepts "Label: value" lines and Word tables, so a document close to the template usually works. The fictional [Fabrikam HLD](../docs/examples/hld-fabrikam.md) ([Word](../docs/examples/hld-fabrikam.docx)) shows a complete one.
+   - **Free-form, read by Claude.** For HLDs in any layout. The designer sends the document to the Claude API, which returns the decisions it states, each with a verbatim quote and a confidence. It's offered only when the Anthropic SDK is installed and you're signed in: run `ant auth login` (or set `ANTHROPIC_API_KEY`). The document leaves your machine, so use it only where your organisation allows that. `LZDESIGNER_AI=0` turns it off.
+3. **Review.** Every setting is listed with its value and the sentence it came from. Low-confidence readings start unticked. Untick anything you don't accept. **Conflicts** (the HLD states two values) use the first one. Requirements the templates don't build, such as ExpressRoute or Azure Policy, are listed as **open requirements**. They're reported, never generated as code.
+4. **Apply.** The design is rebuilt from the accepted decisions. The designer tells you what it adjusted: addresses it had to plan, firewall settings that suit the vendor, and settings the compliance baseline overrides.
+
+The Export tab then shows where the design came from, and **Traceability** compares each HLD decision with the design: *as designed*, *changed* (you changed it afterwards) or *not applied* (rejected in the review). The HLD travels with the design: it's saved in the project file and in `environments/<env>.design.json`, so the pipeline's as-built document traces to it too.
+
+![Import a high-level design: each setting with the sentence it came from, and the requirements the templates don't build](../docs/images/designer-hld-import.png)
+
+Use the template when you can. The template reader is deterministic and offline. `gui/tools/hld_eval.py` measures how close Claude gets on the prose version of the Fabrikam HLD (it needs API access).
+
+## Plan, deploy and document
+
+The Export tab's **Plan, deploy and document** panel runs the deployment and writes its record. Each run gets a folder, `docs/deployments/<env>/<run>/`, that collects:
+
+- `journal.jsonl`: every step with a timestamp: the HLD import, writing the parameter file (with its SHA-256), the plan, each resource as it finishes, the outcome,
+- `what-if.json`, `operations.json` and `outputs.json`,
+- the **as-built document**, `as-built.md` and `as-built.docx`, with the diagram, compliance report, parameter file and project file.
+
+**From here** (dev and test) uses your `az login`:
+
+1. **Write** `environments/<env>.bicepparam` and its `.design.json`.
+2. **Plan**: `scripts/pre-deploy.sh --read-only`, then `az deployment sub what-if`. The change plan is listed by resource.
+3. **Deploy**: only after a plan of the same file, and once you type the environment name. It's blocked while *Changes against Azure* has red changes. `pre-deploy.sh` prepares the subscriptions, then the deployment is followed resource by resource, nested modules included, in the log and the journal.
+4. The **as-built document** is written when the deployment finishes. **As-built document** writes it at any time: before a deployment it's the design document.
+
+**Through the pipeline** (production):
+
+1. **Propose pull request** commits the parameter file and `.design.json` to a new branch off `main` and opens a pull request (the what-if runs on it). Your working tree isn't touched. It needs `git` and `gh` signed in, and the GitHub repository set below.
+2. After the merge, **Run pipeline** starts `deploy.yml` on `main` and follows it. The deployment waits for the environment's approval. The pipeline writes the as-built document itself and publishes it as the `deploy-as-built-<sha>` artifact.
+
+The as-built document covers document control, a summary, **traceability to the HLD** (each decision against what's deployed), **deviations** with their reason (rejected in the review, a compliance baseline override, or changed in the designer), open HLD requirements, the architecture, address plan, configuration, compliance, cost, the change plan, the deployment record and outputs, and operating notes.
+
+![Plan, deploy and document: the parameter file, plan and deployment state, the change plan, the run's journal and the live log](../docs/images/designer-deploy.png)
+
+With `LZDESIGNER_DEMO=1`, the panel runs against a simulated `az`, `git` and `gh`: nothing reaches Azure or GitHub.
 
 ## Screenshots
 
@@ -149,8 +194,14 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/pricing.py` | Cost estimate: bundled baseline + live Azure Retail Prices |
 | `lzdesigner/azure.py` | Optional sign-in (CLI / browser / device code) and read-only pre-flight checks |
 | `lzdesigner/brownfield.py` | Import from a deployment, change risk against Azure, VNet inventory, free address space |
-| `lzdesigner/demo.py` | Fictional tenant for demos and UI tests (`LZDESIGNER_DEMO=1`) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `lzdesigner/hld.py` | HLD import: reads Word, PDF, Markdown and text, interprets the template layout, applies the decisions, traces them; generates the template |
+| `lzdesigner/hld_ai.py` | Optional: free-form HLDs read by the Claude API (structured output) |
+| `lzdesigner/journal.py` | Per-run deployment journal (`docs/deployments/<env>/<run>/journal.jsonl`) |
+| `lzdesigner/deploy.py` | Plan (what-if) and deploy with `az`, propose a pull request, run the pipeline; CLI used by `deploy.yml` |
+| `lzdesigner/asbuilt.py` | Design / as-built document (Markdown and Word) and its evidence bundle; CLI used by `deploy.yml` |
+| `lzdesigner/demo.py` | Fictional tenant and simulated `az` / `git` / `gh` for demos and UI tests (`LZDESIGNER_DEMO=1`) |
+| `tools/hld_eval.py` | Measures Claude's HLD extraction against the template answer key (needs API access) |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and the AI path with a fake client), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 

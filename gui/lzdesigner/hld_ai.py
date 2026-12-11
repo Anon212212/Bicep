@@ -15,6 +15,7 @@ machine: the designer says so before it sends anything.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -37,9 +38,7 @@ def available() -> tuple[bool, str]:
     """Whether AI extraction can run here, and if not, why (shown in the import dialog)."""
     if os.environ.get("LZDESIGNER_AI", "").lower() in {"0", "false", "off", "no"}:
         return False, "AI extraction is turned off (LZDESIGNER_AI=0)."
-    try:
-        import anthropic  # noqa: F401  (installed?)
-    except ImportError:
+    if importlib.util.find_spec("anthropic") is None:
         return False, "Install the Anthropic SDK to read free-form documents: pip install anthropic."
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or \
             os.environ.get("ANTHROPIC_PROFILE") or os.environ.get("ANTHROPIC_FEDERATION_RULE_ID"):

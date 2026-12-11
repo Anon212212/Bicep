@@ -1,5 +1,10 @@
 nicegui==3.17.1
 # Optional Azure sign-in + pre-flight checks (reuses `az login`, browser or device code)
 azure-identity==1.19.0
+# HLD import (Word, PDF) and the as-built document in Word
+python-docx==1.2.0
+pypdf==6.17.0
+# Optional: free-form HLDs read by Claude (sign in with `ant auth login`, or set ANTHROPIC_API_KEY)
+anthropic==2.20.0
 # Optional: desktop window with `python gui/app.py --native`
 # pywebview>=5.0

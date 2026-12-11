@@ -193,7 +193,22 @@ pip install -r gui/requirements.txt
 python gui/app.py
 ```
 
-It opens http://localhost:8080. See [gui/README.md](gui/README.md) for the workflow, the optional Azure sign-in and pre-flight checks, and how its guardrails map to WAF, NIS2 and DORA. It also opens project files (`landingzone.json`) saved by the Terraform repo's designer.
+It opens http://localhost:8080.
+
+### From a high-level design to an as-built record
+
+The designer can start from a **high-level design document**. It reads the HLD (Word, PDF or Markdown) into the landing zone's settings, shows each with the sentence it came from for review, and reports what the templates don't build (ExpressRoute or Azure Policy, for example) as open requirements instead of generating code for them. The output is still the parameter file for the same reviewed templates.
+
+| Step | What happens | Record |
+|---|---|---|
+| Import HLD | Template layout read offline ([template](docs/hld-template.md), [example](docs/examples/hld-fabrikam.md)), or any layout read by the Claude API (optional) | Decisions with quotes, gaps, conflicts |
+| Review and apply | Accept or reject each decision; the compliance baseline still applies | Traceability: each decision *as designed*, *changed* or *not applied* |
+| Write | `environments/<env>.bicepparam` and `<env>.design.json` (the HLD trace) | Journal, file SHA-256 |
+| Plan | `pre-deploy.sh --read-only` and what-if | `what-if.json` |
+| Deploy | From the designer for dev and test; through a pull request and `deploy.yml` for production | Every resource operation, outputs |
+| Document | `as-built.md` and `as-built.docx`: trace to the HLD, deviations and why, change plan, deployment record | `docs/deployments/<env>/<run>/`, or the `deploy-as-built-<sha>` pipeline artifact |
+
+See [gui/README.md](gui/README.md) for the workflow, the optional Azure sign-in and pre-flight checks, and how its guardrails map to WAF, NIS2 and DORA. It also opens project files (`landingzone.json`) saved by the Terraform repo's designer.
 
 ## Deployment pipeline
 
@@ -311,6 +326,7 @@ scripts/
   vip-owner.sh                 which active-standby firewall holds the VIP
 tests/                         run.sh, lib unit tests (bicep test), guardrails.py
 gui/                           Landing Zone Designer (NiceGUI): writes environments/<env>.bicepparam
-docs/                          well-architected.md, togaf.md, identity.md, designer screenshots
+docs/                          well-architected.md, togaf.md, identity.md, designer screenshots,
+                               hld-template.md/.docx, examples/ (sample HLDs), deployments/ (run records)
 .github/workflows/             bicep.yml (checks), deploy.yml (what-if / deploy)
 ```

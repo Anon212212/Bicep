@@ -138,3 +138,58 @@ class DemoTenant:
     def usages(self, sub, location):
         return [{"name": {"value": "standardDSv5Family"}, "currentValue": 4, "limit": 50},
                 {"name": {"value": "cores"}, "currentValue": 10, "limit": 100}]
+
+
+class DemoRunner:
+    """Stands in for az / pre-deploy.sh / git / gh in the Deploy panel (LZDESIGNER_DEMO=1). No Azure, no network."""
+
+    RESOURCES = [("Microsoft.Network/virtualNetworks", "vnet-hub"), ("Microsoft.Compute/virtualMachines", "vm-fw-1"),
+                 ("Microsoft.Network/bastionHosts", "bastion"),
+                 ("Microsoft.Network/dnsResolvers", "dnsresolver"),
+                 ("Microsoft.OperationalInsights/workspaces", "log")]
+
+    def __init__(self) -> None:
+        self.shows = 0
+
+    async def __call__(self, cmd, *, cwd, env=None, on_line=None):
+        import asyncio
+        import json
+
+        from .deploy import Result
+        say = on_line or (lambda _l: None)
+        await asyncio.sleep(0.3)
+        joined = " ".join(cmd)
+        if cmd[:2] == ["bash", "scripts/pre-deploy.sh"]:
+            for line in ("Checking resource providers… ok", "Network Watcher: present in every region",
+                         "Marketplace terms: accepted", "Key Vault secrets: ready"):
+                say(line)
+                await asyncio.sleep(0.2)
+            return Result(0, "export NVA_ADMIN_PASSWORD_SECRET=demo\n")
+        if "what-if" in cmd:
+            rid = "/subscriptions/demo/resourceGroups/rg-demo/providers/"
+            changes = [{"changeType": "Create", "resourceId": f"{rid}{t}/{n}"} for t, n in self.RESOURCES]
+            changes.append({"changeType": "Modify", "resourceId": f"{rid}Microsoft.Network/routeTables/rt-spokes"})
+            return Result(0, json.dumps({"status": "Succeeded", "changes": changes}))
+        if "create" in cmd:
+            self.shows = 0
+            return Result(0, "")
+        if cmd[1:4] == ["deployment", "sub", "show"]:
+            self.shows += 1
+            done = self.shows >= 3
+            return Result(0, json.dumps({"properties": {
+                "provisioningState": "Succeeded" if done else "Running",
+                "outputs": {"hubVnetId": {"type": "String", "value": "/subscriptions/demo/…/vnet-hub"},
+                            "dnsResolverInboundIp": {"type": "String", "value": "10.145.0.164"}} if done else None}}))
+        if "operation" in cmd:
+            n = min(self.shows * 2, len(self.RESOURCES))
+            return Result(0, json.dumps([{"properties": {
+                "provisioningState": "Succeeded" if i < n - 1 or self.shows >= 3 else "Running",
+                "provisioningOperation": "Create", "duration": f"PT{30 + 17 * i}S",
+                "targetResource": {"resourceType": t, "resourceName": nm, "id": f"/demo/{nm}"}}}
+                for i, (t, nm) in enumerate(self.RESOURCES[:n])]))
+        if cmd[0] in ("git", "gh"):
+            say(f"(demo) skipped: {joined}")
+            if "pulls" in joined:
+                return Result(0, json.dumps({"html_url": "https://github.com/contoso/landing-zone/pull/42", "number": 42}))
+            return Result(0, "0" * 40 if "commit-tree" in cmd or "hash-object" in cmd or "write-tree" in cmd else "")
+        return Result(0, "")

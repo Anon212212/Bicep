@@ -18,10 +18,10 @@ Legend: ● addressed · ◐ partly addressed · ○ gap
 | C. Information Systems (Data, Application) | ◐ | Log retention, backup immutability, EU regions, secrets handling | No data classification or workload onboarding catalogue |
 | D. Technology Architecture | ● | Hub & spoke, five firewall vendors, tier-0 identity, central DNS, observability, all as reusable building blocks | Hybrid connectivity and multi-region DR |
 | E. Opportunities and Solutions | ◐ | Five firewall vendors and three HA modes as evaluated options; cost estimate | No documented option analysis (ADRs) |
-| F. Migration Planning | ◐ | Brownfield import and *Changes against Azure* (risk-rated transition plan) | Removal isn't handled (incremental deployments); no transition architectures |
-| G. Implementation Governance | ● | Validation, guardrails, PSRule, what-if on PRs, approval-gated deploy, evidence artefacts | No CODEOWNERS, architecture board or dispensation register |
+| F. Migration Planning | ◐ | Brownfield import and *Changes against Azure* (risk-rated transition plan); HLD import turns the target architecture document into the design | Removal isn't handled (incremental deployments); no transition architectures |
+| G. Implementation Governance | ● | Validation, guardrails, PSRule, what-if on PRs, approval-gated deploy, deployment journal and as-built document traced to the HLD | No CODEOWNERS, architecture board or dispensation register |
 | H. Architecture Change Management | ◐ | Every change goes through a PR with what-if | No scheduled drift detection; no policy compliance view |
-| Requirements Management | ● | Every WAF/NIS2/DORA control traced to the code that enforces it and the test that proves it | No shared requirement IDs across docs, designer and tests |
+| Requirements Management | ● | Every WAF/NIS2/DORA control traced to the code that enforces it and the test that proves it; every HLD decision traced to the deployed configuration, and HLD requirements the templates don't build kept open | No shared requirement IDs across docs, designer and tests |
 
 **Overall:** strong where TOGAF meets engineering: Technology Architecture, implementation governance and requirements traceability. Weakest in the "upper" phases (vision, business, migration planning) and in enterprise-wide governance (management groups and Azure Policy), which this repository deliberately leaves out of scope today.
 
@@ -125,6 +125,7 @@ This is where the repository is strongest. TOGAF separates **Architecture Buildi
 - **Brownfield import** rebuilds the design that's deployed from Azure's deployment history. **Changes against Azure** then rates each change red (replaces resources or is rejected), amber (needs a plan) or grey (in place). This is a transition plan between the baseline and the target, produced automatically.
 - **Networks in Azure** finds overlaps and VNets left behind, and **Find free address space** plans a greenfield landing zone in a busy tenant.
 - Deployments made before the resolver existed import with it off, so introducing DNS is an explicit step in the transition rather than a surprise.
+- **HLD import** reads the target architecture as the architects wrote it (a high-level design document) into the design, quoting the sentence behind each setting. What the templates don't build is listed as open work rather than silently dropped, which is the input a migration plan needs.
 
 **Gaps.**
 
@@ -143,6 +144,7 @@ TOGAF governs implementation through **architecture contracts** and **compliance
 | GitHub environment approval | Architecture board sign-off for deployment | `deploy.yml` |
 | What-if and outputs kept 90 days | Governance log / evidence | workflow artefacts |
 | Designer compliance report | Compliance assessment for NIS2 / DORA | Export tab |
+| Deployment journal and as-built document | Implementation record; compliance review of the implementation against the architecture definition (the HLD), with every deviation and its reason | `docs/deployments/<env>/<run>/`, `deploy-as-built-<sha>` artefact |
 
 **Gaps.**
 
@@ -163,6 +165,8 @@ TOGAF governs implementation through **architecture contracts** and **compliance
 ## Requirements Management
 
 **Provided.** This is a strength. `docs/well-architected.md` traces each control to the WAF pillar and the NIS2 / DORA article it supports, to how it's enforced (validation, guardrail or code) and to where it lives. The designer's compliance controls (`gui/lzdesigner/compliance.py`, REL-, SEC-, OPS-, GOV- IDs) carry the same references. The tests prove that the designer and Bicep reject the same mistakes.
+
+**HLD traceability.** When the design comes from an HLD, each decision keeps its quote and section, and the as-built document reports it as *as designed*, *changed* or *not applied*, with the reason for each deviation (rejected in review, a compliance baseline override, or a later change). Requirements the templates don't build stay open in the as-built document until someone plans them.
 
 **Gap.** The IDs in the designer don't appear in `docs/well-architected.md` or in the guardrail names, so one requirement can't be followed end to end by ID. R4.
 

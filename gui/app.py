@@ -3,23 +3,29 @@
 Run:  python gui/app.py            (opens http://localhost:8080)
       python gui/app.py --native   (desktop window, needs `pip install pywebview`)
 
-Users pick options from dropdowns, switches and presets; the app keeps a live
-architecture diagram, validates inputs, enforces the WAF / NIS2 / DORA
-baseline, and writes environments/<env>.bicepparam for main.bicep.
+Users pick options from dropdowns, switches and presets – or import a high-level
+design document – and the app keeps a live architecture diagram, validates inputs,
+enforces the WAF / NIS2 / DORA baseline, writes environments/<env>.bicepparam for
+main.bicep, plans and deploys it (locally or through the pipeline), and documents
+the deployment as it goes (docs/deployments/<env>/<run>/).
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 from pathlib import Path
 
-from nicegui import events, run, ui
+from nicegui import app, events, run, ui
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from lzdesigner import azure, bicepparam, brownfield, compliance, diagram, pricing  # noqa: E402
+from lzdesigner import (asbuilt, azure, bicepparam, brownfield, compliance, demo, diagram, hld, hld_ai,  # noqa: E402
+                        pricing)
+from lzdesigner.deploy import DeployError, Deployer, Runner, pretty_seconds  # noqa: E402
+from lzdesigner.journal import Journal  # noqa: E402
 from lzdesigner.catalog import (BACKUP_MODES, BASTION_SKUS, DC_IMAGES, ENVIRONMENTS,  # noqa: E402
                                 NVA_HA_MODES, NVA_VENDOR_SIZES, NVA_VENDORS, REGIONS, RESILIENCE_PRESETS,
                                 VM_SIZES)
@@ -40,6 +46,12 @@ RISK_ICON = {brownfield.HIGH: ("dangerous", "negative"), brownfield.WARN: ("warn
              brownfield.INFO: ("info", "grey")}
 FINDING_ICON = {"ok": ("check_circle", "positive"), "missing": ("add_circle_outline", "grey"),
                 "different": ("cancel", "negative"), "orphan": ("warning", "warning")}
+CONFIDENCE_COLOR = {"high": "positive", "medium": "warning", "low": "negative"}
+TRACE_ICON = {hld.AS_DESIGNED: ("check_circle", "positive"), hld.CHANGED: ("change_circle", "warning"),
+              hld.NOT_APPLIED: ("remove_circle_outline", "grey")}
+EVENT_ICON = {"success": ("check_circle", "positive"), "error": ("cancel", "negative"),
+              "warning": ("warning", "warning"), "info": ("radio_button_unchecked", "grey")}
+DEMO = bool(os.environ.get("LZDESIGNER_DEMO"))
 REGION_OPTIONS = {k: f"{r.display}  ·  {k}" for k, r in REGIONS.items()}
 STATUS_ICON = {
     compliance.PASS: ("check_circle", "positive"),
@@ -88,6 +100,11 @@ class Designer:
         self.vnets_loading = False
         # Pricing
         self.price_book = pricing.PriceBook()
+        # Deployment: one journal (docs/deployments/<env>/<run>/) per run of write → plan → deploy
+        self.deployer: Deployer | None = None
+        self.deploy_route = "local"
+        self.deploy_busy = ""
+        self.deploy_log: ui.log | None = None
 
     # ------------------------------------------------------------------ helpers
     def changed(self, *_):
@@ -116,6 +133,8 @@ class Designer:
         self.diagram_view.refresh()
         self.status_view.refresh()
         self.export_view.refresh()
+        self.deploy_view.refresh()
+        self.hld_view.refresh()
         self.compliance_view.refresh()
 
     def lock(self, fld: str, element: ui.element) -> ui.element:
@@ -130,6 +149,7 @@ class Designer:
 
     # ------------------------------------------------------------------ layout
     def build(self) -> None:
+        self.client = ui.context.client
         ui.add_css(CSS)
         ui.colors(primary="#0F6CBD", secondary="#5C2D91", accent="#038387", positive="#107C10",
                   negative="#C50F1F", warning="#BC4B09")
@@ -142,6 +162,7 @@ class Designer:
                          ).classes("text-xs text-grey-7")
             ui.space()
             self.account_view()
+            ui.button("Import HLD", icon="article", on_click=self.open_hld).props("flat no-caps")
             ui.button("Load project", icon="upload_file", on_click=self.open_upload).props("flat no-caps")
             ui.button("Export", icon="download", on_click=lambda: self.tabs.set_value("Export")).props("unelevated no-caps")
 
@@ -186,6 +207,8 @@ class Designer:
             with ui.tab_panel("Compliance"):
                 self.compliance_view()
             with ui.tab_panel("Export"):
+                self.hld_view()
+                self.deploy_panel()
                 self.export_view()
 
     # ------------------------------------------------------------------ tabs
@@ -944,10 +967,8 @@ class Designer:
         self.changes_view()
         with ui.row().classes("w-full no-wrap"):
             ui.input("GitHub environment (= parameter file name)").bind_value(c, "github_environment") \
-                .on("blur", self.export_view.refresh).props("outlined dense").classes("w-72")
+                .on("blur", self.changed).props("outlined dense").classes("w-72")
         with ui.row().classes("gap-2"):
-            ui.button(f"Write {param_file}", icon="save", on_click=self.write_param_file) \
-                .props("unelevated no-caps").set_enabled(not issues)
             ui.button(".bicepparam", icon="download",
                       on_click=lambda: ui.download.content(text, f"{c.github_environment or 'production'}.bicepparam")) \
                 .props("outline no-caps")
@@ -959,10 +980,8 @@ class Designer:
                 .props("outline no-caps")
             ui.button("Project file", icon="data_object",
                       on_click=lambda: ui.download.content(c.to_json(), "landingzone.json")).props("outline no-caps")
-        ui.label(f"Writes {REPO_ROOT / param_file} and the project file landingzone.json (git-ignored) "
-                 "in the repo root.").classes("lz-hint")
 
-        self.section("Deploy from a workstation")
+        self.section("Deploy by hand from a workstation")
         ui.label("Prepare the subscriptions (Key Vaults and generated passwords, Marketplace terms, Network Watcher, "
                  "active-standby VIP owner), preview, then deploy – signed in with az login:").classes("text-sm")
         ui.code(f'eval "$(scripts/pre-deploy.sh {param_file})"\n'
@@ -993,27 +1012,6 @@ class Designer:
         ui.code(text, language="bicep").classes("w-full text-xs")
 
     # ------------------------------------------------------------------ actions
-    def write_param_file(self) -> None:
-        rel = self.cfg.param_file
-        target = REPO_ROOT / rel
-
-        def do_write():
-            target.parent.mkdir(exist_ok=True)
-            target.write_text(bicepparam.render(self.cfg))
-            (REPO_ROOT / "landingzone.json").write_text(self.cfg.to_json())
-            dialog.close()
-            ui.notify(f"Wrote {rel} and landingzone.json – commit {rel} in a pull request to run the what-if.",
-                      type="positive")
-
-        with ui.dialog() as dialog, ui.card():
-            ui.label(f"{'Overwrite' if target.exists() else 'Create'} {target}?").classes("font-semibold")
-            ui.label("The project file landingzone.json is saved in the repo root so you can reopen this design.") \
-                .classes("lz-hint")
-            with ui.row():
-                ui.button("Cancel", on_click=dialog.close).props("flat")
-                ui.button("Write", on_click=do_write).props("unelevated")
-        dialog.open()
-
     def after_load(self) -> None:
         """Rebuild the views built from values or object lists, which don't follow bindings."""
         for view in (self.identity_regions_view, self.resilience_cards, self.manual_addresses,
@@ -1179,6 +1177,484 @@ class Designer:
                         ui.label(f.name).classes("text-sm font-medium")
                         ui.label(f.detail).classes("lz-hint")
 
+    # ------------------------------------------------------------------ HLD import
+    def open_hld(self) -> None:
+        """Read a high-level design document, review what it says, and apply it as the design."""
+        ai_ok, ai_why = hld_ai.available()
+        st: dict = {"name": "", "data": b"", "method": "template", "ext": None, "skip": set(), "busy": False,
+                    "error": ""}
+
+        async def upload(e: events.UploadEventArguments):
+            st.update(name=e.file.name, data=await e.file.read(), ext=None, error="", skip=set())
+            body.refresh()
+            await read()
+
+        async def read():
+            if not st["data"]:
+                return
+            st.update(busy=True, error="", ext=None)
+            body.refresh()
+            footer.refresh()
+            try:
+                if st["method"] == "ai":
+                    st["ext"] = await run.io_bound(hld_ai.extract, st["name"], st["data"])
+                else:
+                    st["ext"] = await run.io_bound(hld.import_document, st["name"], st["data"])
+            except Exception as ex:  # noqa: BLE001 – unreadable files, API errors: show them
+                st["error"] = str(ex)
+            st["busy"] = False
+            # Low-confidence readings start unticked: the reviewer opts in.
+            if st["ext"]:
+                st["skip"] = {d.param for d in st["ext"].decisions if d.confidence == "low"}
+            body.refresh()
+            footer.refresh()
+
+        def apply():
+            ext: hld.HldExtraction = st["ext"]
+            cfg, notes = hld.apply(ext, base=self.cfg, skip=st["skip"])
+            self.cfg.__dict__.update(cfg.__dict__)
+            self.new_run()
+            doc = ext.document
+            self.deployer.journal.record(
+                "hld", f"Imported {doc.get('title') or doc.get('name')} ({doc.get('method')})", "success",
+                document=doc, decisions=len(ext.decisions) - len(st["skip"]), rejected=sorted(st["skip"]),
+                gaps=[g.requirement for g in ext.gaps], notes=notes)
+            dlg.close()
+            self.after_load()
+            self.tabs.set_value("Export")
+            ui.notify(f"Applied {len(ext.decisions) - len(st['skip'])} HLD decisions – see traceability on the "
+                      "Export tab.", type="positive")
+            if notes:
+                with ui.dialog() as nd, ui.card().style("max-width: 680px"):
+                    ui.label("What the designer adjusted").classes("text-lg font-semibold")
+                    for n in notes:
+                        with ui.row().classes("no-wrap items-start gap-2"):
+                            ui.icon("info", color="primary", size="18px")
+                            ui.label(n).classes("text-sm")
+                    ui.button("OK", on_click=nd.close).props("unelevated")
+                nd.open()
+
+        def toggle(param: str, on: bool):
+            (st["skip"].discard if on else st["skip"].add)(param)
+            footer.refresh()
+
+        @ui.refreshable
+        def body():
+            if st["busy"]:
+                with ui.row().classes("items-center"):
+                    ui.spinner(size="sm")
+                    ui.label("Asking Claude to read the document… (this can take a minute)" if st["method"] == "ai"
+                             else "Reading the document…").classes("text-sm")
+                return
+            if st["error"]:
+                ui.label(f"Could not read {st['name']}: {st['error']}").classes("text-negative text-sm")
+                return
+            ext: hld.HldExtraction | None = st["ext"]
+            if not ext:
+                return
+            doc = ext.document
+            ui.label(f"{doc.get('title') or doc.get('name')}" + (f" · version {doc['version']}" if doc.get("version")
+                                                                   else "")).classes("text-base font-semibold")
+            with ui.row().classes("gap-2 items-center"):
+                ui.badge(f"{len(ext.decisions)} decisions", color="primary")
+                if ext.gaps:
+                    ui.badge(f"{len(ext.gaps)} not built by the templates", color="warning")
+                if ext.conflicts:
+                    ui.badge(f"{len(ext.conflicts)} conflicts", color="negative")
+                ui.label(f"read by {'Claude' if doc.get('method') == 'ai' else 'the template reader'}") \
+                    .classes("lz-hint")
+            if not ext.decisions:
+                ui.label("Nothing recognisable. Lay the document out as the HLD template (docs/hld-template.md)"
+                         + (", or read it with Claude." if ai_ok else ".")).classes("text-sm")
+            with ui.column().classes("w-full gap-0").style("max-height: 46vh; overflow:auto"):
+                section = None
+                for d in ext.decisions:
+                    if d.section != section:
+                        section = d.section
+                        ui.label(section or "—").classes("lz-section")
+                    with ui.row().classes("w-full no-wrap items-start gap-2 q-py-xs") \
+                            .style("border-bottom: 1px solid #EDEBE9"):
+                        ui.checkbox(value=d.param not in st["skip"],
+                                    on_change=lambda e, p=d.param: toggle(p, e.value)).props("dense")
+                        with ui.column().classes("gap-0 grow").style("min-width:0"):
+                            with ui.row().classes("no-wrap items-center gap-2"):
+                                ui.label(d.label).classes("text-sm font-medium")
+                                if d.confidence != "high":
+                                    ui.badge(d.confidence, color=CONFIDENCE_COLOR.get(d.confidence, "grey")) \
+                                        .props("outline")
+                            ui.label(d.display).classes("text-sm text-primary").style("word-break: break-word")
+                            ui.label(f"“{d.source}”").classes("lz-hint").style("word-break: break-word")
+            if ext.conflicts:
+                self.section("Conflicts – the first value is used; untick it or fix the HLD")
+                for c in ext.conflicts:
+                    vals = "; ".join(f"{hld.display_value(v['value'])} ({v.get('section') or '—'})" for v in c.values)
+                    with ui.row().classes("no-wrap items-start gap-2"):
+                        ui.icon("cancel", color="negative", size="18px")
+                        ui.label(f"{c.label}: {vals}").classes("text-sm")
+            if ext.gaps:
+                self.section("Requirements the templates don't build (reported in the as-built, not generated)")
+                for g in ext.gaps:
+                    with ui.row().classes("no-wrap items-start gap-2"):
+                        ui.icon("warning", color="warning", size="18px")
+                        ui.label(g.requirement).classes("text-sm")
+            if ext.notes:
+                self.section("Notes")
+                for n in ext.notes:
+                    ui.label(n).classes("lz-hint")
+
+        @ui.refreshable
+        def footer():
+            ext = st["ext"]
+            with ui.row().classes("w-full items-center"):
+                ui.button("Close", on_click=dlg.close).props("flat")
+                ui.space()
+                if ext and ext.decisions:
+                    n = len(ext.decisions) - len(st["skip"])
+                    ui.label("Replaces the current design (GitHub repository and environment are kept).") \
+                        .classes("lz-hint")
+                    ui.button(f"Apply {n} decisions", icon="done_all", on_click=apply) \
+                        .props("unelevated no-caps").set_enabled(n > 0)
+
+        def set_method(value: str):
+            st["method"] = value
+            if st["data"]:
+                asyncio.ensure_future(read())
+
+        with ui.dialog().props("maximized=false") as dlg, ui.card().style("width: 860px; max-width: 95vw"):
+            ui.label("Import a high-level design").classes("text-lg font-semibold")
+            ui.label("The designer reads the HLD into landing-zone settings, shows each one with the sentence it "
+                     "came from, and applies only what you accept. Requirements the templates don't build are "
+                     "reported, never generated as code. Nothing is deployed.").classes("lz-hint")
+            with ui.row().classes("w-full items-center no-wrap gap-4"):
+                ui.upload(on_upload=upload, auto_upload=True, max_file_size=hld_ai.MAX_DOCUMENT_BYTES) \
+                    .props('accept=".md,.markdown,.txt,.docx,.pdf" flat bordered label="HLD (.docx, .pdf, .md, .txt)"') \
+                    .classes("w-72")
+                with ui.column().classes("gap-0"):
+                    methods = {"template": "Template layout (offline)"}
+                    if ai_ok:
+                        methods["ai"] = "Free-form, read by Claude"
+                    ui.radio(methods, value="template", on_change=lambda e: set_method(e.value)).props("dense")
+                    if not ai_ok:
+                        ui.label(f"Free-form documents need Claude: {ai_why}").classes("lz-hint")
+                    else:
+                        ui.label("Claude: the document is sent to the Anthropic API. Only use it where your "
+                                 "organisation allows that for this document.").classes("lz-hint text-warning")
+                    with ui.row().classes("gap-2"):
+                        ui.link("Template (Markdown)", "/docs/hld-template.md", new_tab=True).classes("text-xs")
+                        ui.link("Template (Word)", "/docs/hld-template.docx").classes("text-xs")
+                        ui.link("Example HLD", "/docs/examples/hld-fabrikam.docx").classes("text-xs")
+            body()
+            footer()
+        dlg.open()
+
+    @ui.refreshable
+    def hld_view(self) -> None:
+        """Export tab: where the design came from and whether it still follows the HLD."""
+        if not self.cfg.hld:
+            return
+        ext = hld.HldExtraction.from_dict(self.cfg.hld)
+        doc = ext.document
+        with ui.card().props("flat bordered").classes("w-full q-pa-sm q-mb-sm"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                ui.icon("article", color="primary")
+                with ui.column().classes("gap-0 grow"):
+                    ui.label(f"Designed from {doc.get('title') or doc.get('name')}").classes("text-sm font-semibold")
+                    ui.label(" · ".join(x for x in (f"version {doc['version']}" if doc.get("version") else "",
+                                                     doc.get("author", ""), doc.get("name", "")) if x)) \
+                        .classes("lz-hint")
+                ui.button("Traceability", icon="fact_check", on_click=self.open_trace).props("flat dense no-caps")
+            rows = hld.trace(self.cfg)
+            with ui.row().classes("gap-2 items-center"):
+                for status in (hld.AS_DESIGNED, hld.CHANGED, hld.NOT_APPLIED):
+                    n = sum(r.status == status for r in rows)
+                    if n:
+                        ui.badge(f"{n} {status}", color=TRACE_ICON[status][1])
+                if ext.gaps:
+                    ui.badge(f"{len(ext.gaps)} open requirements", color="warning").props("outline")
+
+    def open_trace(self) -> None:
+        rows = hld.trace(self.cfg)
+        ext = hld.HldExtraction.from_dict(self.cfg.hld)
+        with ui.dialog() as dlg, ui.card().style("width: 900px; max-width: 95vw"):
+            ui.label("HLD traceability").classes("text-lg font-semibold")
+            ui.label("Each decision in the HLD against what the design will deploy. The as-built document records "
+                     "the same, with the reason for every deviation.").classes("lz-hint")
+            with ui.column().classes("w-full gap-0").style("max-height: 60vh; overflow:auto"):
+                for r in rows:
+                    icon, color = TRACE_ICON[r.status]
+                    with ui.row().classes("w-full no-wrap items-start gap-2 q-py-xs") \
+                            .style("border-bottom: 1px solid #EDEBE9"):
+                        ui.icon(icon, color=color, size="18px")
+                        with ui.column().classes("gap-0 grow").style("min-width:0"):
+                            ui.label(r.decision.label).classes("text-sm font-medium")
+                            line = f"HLD: {r.decision.display}"
+                            if r.status != hld.AS_DESIGNED:
+                                line += f"  →  design: {hld.display_value(r.current)}"
+                            ui.label(line).classes("text-sm").style("word-break: break-word")
+                        ui.label(r.status).classes("lz-hint")
+                for g in ext.gaps:
+                    with ui.row().classes("w-full no-wrap items-start gap-2 q-py-xs"):
+                        ui.icon("warning", color="warning", size="18px")
+                        ui.label(f"Open: {g.requirement}").classes("text-sm")
+            ui.button("Close", on_click=dlg.close).props("flat")
+        dlg.open()
+
+    # ------------------------------------------------------------------ plan, deploy, document
+    @property
+    def run_environment(self) -> str:
+        return self.cfg.github_environment or self.cfg.environment or "production"
+
+    def new_run(self, carry: list | None = None) -> None:
+        """Start a run: a fresh journal folder for this environment and a deployer over it."""
+        runner = demo.DemoRunner() if DEMO else Runner()
+        journal = Journal.for_environment(REPO_ROOT, self.run_environment)
+        for ev in carry or []:                     # e.g. the HLD import, when the environment was renamed after it
+            journal.record(ev.stage, ev.message, ev.kind, **ev.data)
+        self.deployer = Deployer(REPO_ROOT, self.cfg, journal, runner, poll_seconds=1.0 if DEMO else 15.0)
+
+    def deployer_for_now(self) -> Deployer:
+        d = self.deployer
+        if d is None or d.deployment.get("state") in {"Succeeded", "Failed", "Canceled"}:
+            self.new_run()
+        elif d.journal.directory and d.journal.directory.parent.name != self.run_environment:
+            old = d.journal.directory
+            self.new_run(carry=[e for e in d.journal.events if e.stage in ("hld", "design")])
+            if not any(e.stage in ("plan", "deploy", "pipeline") for e in d.journal.events):
+                (old / "journal.jsonl").unlink(missing_ok=True)
+                for folder in (old, old.parent):
+                    if folder.is_dir() and not any(folder.iterdir()):
+                        folder.rmdir()
+        return self.deployer
+
+    def log(self, line: str) -> None:
+        if self.deploy_log is not None:
+            self.deploy_log.push(line)
+
+    def deploy_panel(self) -> None:
+        with ui.card().props("flat bordered").classes("w-full q-pa-sm q-mb-sm"):
+            with ui.row().classes("w-full items-center no-wrap"):
+                ui.label("Plan, deploy and document").classes("lz-section").style("margin:0")
+                ui.space()
+                ui.toggle({"local": "From here", "pipeline": "Through the pipeline"}, value=self.deploy_route,
+                          on_change=lambda e: (setattr(self, "deploy_route", e.value), self.deploy_view.refresh())) \
+                    .props("dense no-caps unelevated toggle-color=primary")
+            self.deploy_view()
+            self.deploy_log = ui.log(max_lines=400).classes("w-full text-xs").style("height: 170px")
+            self.deploy_log.set_visibility(False)
+
+    @ui.refreshable
+    def deploy_view(self) -> None:
+        c = self.cfg
+        d = self.deployer if self.deployer and self.deployer.cfg is c else None
+        issues = validate(c)
+        busy = bool(self.deploy_busy)
+        local = self.deploy_route == "local"
+        if local:
+            ui.label("For dev and test: runs pre-deploy.sh and az with your az login. Every step is journalled in "
+                     "docs/deployments/<env>/<run>/. Production should go through the pipeline.").classes("lz-hint")
+        else:
+            ui.label("For production: opens a pull request with the parameter file (the what-if runs on it), then "
+                     "runs deploy.yml on main, which waits for the environment's approval and publishes the "
+                     "as-built document as an artifact.").classes("lz-hint")
+        current = d.parameters_current() if d else (REPO_ROOT / c.param_file).exists() and \
+            (REPO_ROOT / c.param_file).read_text() == bicepparam.render(c)
+        steps = []
+        steps.append(("1", f"{c.param_file} {'is up to date' if current else 'needs writing'}", current))
+        if local:
+            planned = bool(d and d.what_if and not d.what_if.error)
+            ok, why = d.can_deploy() if d else (False, "Run the plan first.")
+            steps.append(("2", d.what_if.summary() if d and d.what_if else "Plan (what-if) not run", planned and ok))
+            dep = d.deployment if d else {}
+            steps.append(("3", f"Deployment {dep.get('name', '')} {dep.get('state', '').lower()}".strip()
+                          if dep else "Not deployed", dep.get("state") == "Succeeded"))
+        for n, text, done in steps:
+            with ui.row().classes("no-wrap items-center gap-2"):
+                ui.icon("check_circle" if done else "radio_button_unchecked", color="positive" if done else "grey",
+                        size="18px")
+                ui.label(text).classes("text-sm")
+        if busy:
+            with ui.row().classes("items-center"):
+                ui.spinner(size="sm")
+                ui.label(self.deploy_busy).classes("text-sm")
+        high = [x for x in (brownfield.compare(self.baseline.parameters, c) if self.baseline else [])
+                if x.risk == brownfield.HIGH]
+        with ui.row().classes("gap-2 q-mt-xs"):
+            ui.button(f"Write {c.param_file}", icon="save", on_click=self.do_write) \
+                .props("unelevated no-caps dense").set_enabled(not issues and not busy)
+            if local:
+                ui.button("Plan", icon="preview", on_click=self.do_plan) \
+                    .props("outline no-caps dense").set_enabled(current and not busy and not issues)
+                ok = bool(d) and d.can_deploy()[0] and not d.deployment
+                b = ui.button("Deploy", icon="rocket_launch", on_click=self.confirm_deploy) \
+                    .props("unelevated no-caps dense color=secondary")
+                b.set_enabled(ok and not busy and not high)
+                if high:
+                    ui.label(f"{len(high)} change(s) against Azure need care: undo them or deploy through the "
+                             "pipeline.").classes("text-negative text-xs self-center")
+            else:
+                ui.button("Propose pull request", icon="merge_type", on_click=self.do_propose) \
+                    .props("outline no-caps dense").set_enabled(current and not busy and bool(c.github_repo))
+                ui.button("Run pipeline", icon="play_circle", on_click=self.do_dispatch) \
+                    .props("unelevated no-caps dense color=secondary") \
+                    .set_enabled(current and not busy and bool(c.github_repo))
+                if not c.github_repo:
+                    ui.label("Set the GitHub repository below first.").classes("lz-hint self-center")
+            ui.button("As-built document", icon="description", on_click=self.do_document) \
+                .props("outline no-caps dense").set_enabled(not busy)
+        if d and d.what_if and d.what_if.changes and local:
+            with ui.expansion(f"Change plan · {d.what_if.summary()}", icon="list").classes("w-full text-sm"):
+                for ch in d.what_if.changes[:200]:
+                    if ch.change_type in ("NoChange", "Ignore"):
+                        continue
+                    color = {"Create": "positive", "Modify": "warning", "Delete": "negative"}.get(ch.change_type, "grey")
+                    with ui.row().classes("no-wrap items-center gap-2"):
+                        ui.badge(ch.change_type, color=color).props("outline")
+                        ui.label(f"{ch.type_name} · {ch.name}").classes("text-xs")
+        if d and d.journal.events:
+            with ui.expansion(f"Journal · {len(d.journal.events)} entries"
+                              + (f" · {d.journal.directory.relative_to(REPO_ROOT)}" if d.journal.directory else ""),
+                              icon="history").classes("w-full text-sm"):
+                for ev in d.journal.events[-60:]:
+                    icon, color = EVENT_ICON.get(ev.kind, EVENT_ICON["info"])
+                    with ui.row().classes("no-wrap items-start gap-2"):
+                        ui.icon(icon, color=color, size="16px")
+                        ui.label(f"{ev.ts[11:19]}  {ev.stage}").classes("lz-hint").style("min-width: 110px")
+                        ui.label(ev.message).classes("text-xs").style("word-break: break-word")
+
+    def notify(self, message: str, **kw) -> None:
+        """A toast that survives the panel refreshing under the button that started the job."""
+        with self.client.layout:
+            ui.notify(message, **kw)
+
+    def show_log(self) -> None:
+        if self.deploy_log is not None:
+            self.deploy_log.clear()
+            self.deploy_log.set_visibility(True)
+
+    async def busy(self, what: str, job) -> object:
+        self.deploy_busy = what
+        self.show_log()
+        self.deploy_view.refresh()
+        try:
+            return await job
+        except DeployError as err:
+            self.log(f"✖ {err}")
+            self.notify(str(err), type="negative", multi_line=True, timeout=10000)
+        except FileNotFoundError as err:
+            self.log(f"✖ {err}")
+            self.notify(f"{err.filename or err} isn't installed on this machine.", type="negative")
+        finally:
+            self.deploy_busy = ""
+            self.deploy_view.refresh()
+        return None
+
+    def do_write(self) -> None:
+        target = REPO_ROOT / self.cfg.param_file
+        if not target.exists() or target.read_text() == bicepparam.render(self.cfg):
+            self.write_now()
+            return
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Overwrite {self.cfg.param_file}?").classes("font-semibold")
+            ui.label("It holds a different design. Its history stays in git; the project file landingzone.json "
+                     "is saved in the repo root so you can reopen this design.").classes("lz-hint")
+            with ui.row():
+                ui.button("Cancel", on_click=dlg.close).props("flat")
+                ui.button("Overwrite", on_click=lambda: (dlg.close(), self.write_now())).props("unelevated")
+        dlg.open()
+
+    def write_now(self) -> None:
+        d = self.deployer_for_now()
+        path = d.write_parameters()
+        (REPO_ROOT / "landingzone.json").write_text(self.cfg.to_json())
+        self.notify(f"Wrote {path.relative_to(REPO_ROOT)} and its .design.json", type="positive")
+        self.deploy_view.refresh()
+        self.export_view.refresh()
+
+    async def do_plan(self) -> None:
+        d = self.deployer_for_now()
+        wi = await self.busy("Planning (what-if)…", d.plan(self.log))
+        if wi:
+            self.log(f"✔ {wi.summary()}")
+            self.notify(wi.summary(), type="warning" if wi.counts().get("Delete") else "positive")
+
+    def confirm_deploy(self) -> None:
+        c, d = self.cfg, self.deployer
+        env = c.github_environment or c.environment
+        typed = {"v": ""}
+        with ui.dialog() as dlg, ui.card().style("max-width: 560px"):
+            ui.label(f"Deploy {c.param_file}?").classes("text-lg font-semibold")
+            ui.label(f"{d.what_if.summary()} Subscription {c.subscription_id or '(not set)'}, {c.location}.") \
+                .classes("text-sm")
+            if d.what_if.counts().get("Delete"):
+                ui.label("The plan deletes resources.").classes("text-negative text-sm")
+            ui.label("Deployments are incremental and can take an hour or more (firewalls, gateways). The journal "
+                     "records every resource as it finishes.").classes("lz-hint")
+            ui.input(f"Type {env} to confirm", on_change=lambda e: (typed.update(v=e.value), go.set_enabled(
+                e.value == env))).props("outlined dense autofocus").classes("w-full")
+            with ui.row():
+                ui.button("Cancel", on_click=dlg.close).props("flat")
+                go = ui.button("Deploy", icon="rocket_launch", on_click=lambda: (dlg.close(),
+                                                                                 asyncio.ensure_future(self.do_deploy())))
+                go.props("unelevated color=secondary no-caps").set_enabled(False)
+        dlg.open()
+
+    async def do_deploy(self) -> None:
+        d = self.deployer
+        dep = await self.busy("Deploying… (you can keep this page open; the deployment continues in Azure)",
+                              d.deploy(self.log))
+        if dep:
+            took = sum(o.seconds for o in d.operations if o.depth == 0)
+            self.log(f"✔ {dep['name']} succeeded")
+            self.notify(f"Deployment {dep['name']} succeeded" + (f" ({pretty_seconds(took)} of resource time)" if took
+                                                                 else "") + ".",
+                      type="positive")
+        if d.deployment:
+            await self.do_document(quiet=True)
+
+    async def do_propose(self) -> None:
+        d = self.deployer_for_now()
+        info = await self.busy("Opening a pull request…", d.propose(self.log))
+        if info:
+            self.log(f"✔ {info['url']}")
+            self.notify(f"Pull request opened: {info['url']}", type="positive")
+
+    async def do_dispatch(self) -> None:
+        d = self.deployer_for_now()
+        run_ = await self.busy("Running deploy.yml (approval on GitHub may be needed)…", d.dispatch(self.log))
+        if run_:
+            self.notify("deploy.yml succeeded: its as-built document is a run artifact.", type="positive")
+
+    async def do_document(self, quiet: bool = False) -> None:
+        # The run just finished is the one to document; start a run only for a design not yet written down.
+        d = self.deployer or self.deployer_for_now()
+        directory = d.journal.directory or (REPO_ROOT / "docs" / "deployments" / "design")
+        kind = "as-built" if d.deployment.get("state") == "Succeeded" else "design"
+        try:
+            paths = await run.io_bound(asbuilt.write_bundle, directory, self.cfg, events=d.journal.events,
+                                       what_if=d.what_if, operations=d.operations, outputs=d.outputs,
+                                       deployment=d.deployment or None)
+        except Exception as ex:  # noqa: BLE001 – e.g. python-docx missing
+            self.notify(f"Could not write the document: {ex}", type="negative")
+            return
+        d.journal.record("document", f"Wrote the {kind} document", "success",
+                         files=[str(p.relative_to(REPO_ROOT)) for p in paths])
+        self.deploy_view.refresh()
+        rel = directory.relative_to(REPO_ROOT)
+        if quiet:
+            self.notify(f"{kind.capitalize()} document written to {rel}", type="positive")
+            return
+        with self.client.layout, ui.dialog() as dlg, ui.card().style("max-width: 560px"):
+            ui.label(f"{kind.capitalize()} document").classes("text-lg font-semibold")
+            ui.label(f"Written to {rel}/ with the diagram, compliance report, parameter file and journal. Commit the "
+                     "folder to keep the record with the code.").classes("lz-hint")
+            with ui.row().classes("gap-2"):
+                for p in paths:
+                    if p.suffix in (".docx", ".md") and p.stem == "as-built":
+                        ui.button(p.name, icon="download", on_click=lambda p_=p: ui.download.file(p_)) \
+                            .props("outline no-caps")
+            ui.button("Close", on_click=dlg.close).props("flat")
+        dlg.open()
+
     def open_upload(self) -> None:
         async def handle(e: events.UploadEventArguments):
             try:
@@ -1194,6 +1670,10 @@ class Designer:
             ui.label("Load a landingzone.json project file").classes("font-semibold")
             ui.upload(on_upload=handle, auto_upload=True).props("accept=.json flat bordered")
         dialog.open()
+
+
+for _doc in ("hld-template.md", "hld-template.docx", "examples/hld-fabrikam.docx", "examples/hld-fabrikam.md"):
+    app.add_static_file(local_file=REPO_ROOT / "docs" / _doc, url_path=f"/docs/{_doc}")
 
 
 @ui.page("/")
