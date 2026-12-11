@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -12,7 +13,7 @@ from conftest import ROOT, needs_bicep
 from lzdesigner import azure, bicepparam, brownfield, compliance
 from lzdesigner.brownfield import HIGH, INFO, WARN, Vnet
 from lzdesigner.demo import CONN, DEPLOYED, DemoTenant
-from lzdesigner.model import NsgRule
+from lzdesigner.model import DnsRule, NsgRule
 
 
 def deployed_from(cfg) -> dict:
@@ -31,6 +32,9 @@ def changes(cfg, deployed):
                setattr(c, "nva_license_type", "payg"), setattr(c, "nva_accept_marketplace_terms", True)),
     lambda c: (c.apply_resilience("maximum"), c.add_identity_region(), c.add_spoke("web"),
                setattr(c.spokes[-1], "nsg_rules", [NsgRule("Allow-HTTPS", 300, ["10.145.0.0/24"], ["443"])])),
+    lambda c: (setattr(c, "ad_domain_name", "corp.contoso.com"),
+               setattr(c, "dns_forwarding_rules", [DnsRule("onprem", "corp.example.com.", ["192.168.10.4"])]),
+               setattr(c, "private_dns_zones", ["privatelink.vaultcore.azure.net"])),
     lambda c: (setattr(c, "monthly_budget_amount", 1500), setattr(c, "budget_start_date", "2026-01-01"),
                setattr(c, "tags", {"data-class": "internal"}), setattr(c, "alert_email_addresses", ["soc@contoso.com"])),
 ])
@@ -104,8 +108,10 @@ def test_defaults_match_main_bicep():
                           timeout=180)
     assert proc.returncode == 0, proc.stderr
     params = json.loads(proc.stdout)["parameters"]
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import lz_plan   # evaluates az.environment() defaults for Azure public cloud
     for name, default in {**brownfield.UNMANAGED_DEFAULTS, **brownfield.OMITTED}.items():
-        assert params[name].get("defaultValue") == default, name
+        assert lz_plan.evaluate_default(params[name].get("defaultValue")) == default, name
     exposed = set(brownfield.FIELD_FOR) | set(brownfield.UNMANAGED_DEFAULTS) | brownfield.PIPELINE
     assert exposed == set(params), "a main.bicep parameter isn't handled by the import"
 
@@ -150,6 +156,11 @@ def test_secure_parameters_have_no_value_and_are_dropped():
      ("Identity region secondary", "location"), HIGH),
     (lambda c: setattr(c, "nva_zones", ["1", "2", "3"]), ("Resilience", "nvaZones"), INFO),
     (lambda c: setattr(c, "nva_zones", ["2", "1"]), ("Resilience", "nvaZones"), HIGH),
+    (lambda c: setattr(c, "enable_dns_resolver", False), ("DNS", "enableDnsResolver"), WARN),
+    (lambda c: setattr(c, "private_dns_zones", c.private_dns_zones[1:]), ("DNS", "privateDnsZones removed"), WARN),
+    (lambda c: c.private_dns_zones.append("privatelink.postgres.database.azure.com"),
+     ("DNS", "privateDnsZones added"), INFO),
+    (lambda c: setattr(c, "ad_domain_name", "corp.contoso.com"), ("DNS", "adDomainName"), INFO),
 ])
 def test_compare_marks_the_risk_of_each_change(cfg, mutate, key, risk):
     deployed = deployed_from(cfg)
@@ -253,3 +264,15 @@ def test_resource_graph_follows_skip_tokens():
     rows = azure.ArmClient(Cred(), opener=opener).resource_graph("resources | take 2")
     assert [r["name"] for r in rows] == ["a", "b"]
     assert "$skipToken" not in sent[0]["options"] and sent[1]["options"]["$skipToken"] == "t1"
+
+
+def test_deployments_from_before_the_resolver_import_with_it_off(cfg):
+    deployed = {k: v for k, v in deployed_from(cfg).items()
+                if k not in ("enableDnsResolver", "adDomainName", "dnsForwardingRules", "privateDnsZones")}
+    rebuilt, notes = brownfield.config_from_parameters(deployed, base=cfg)
+    assert not rebuilt.enable_dns_resolver and rebuilt.private_dns_zones == []
+    assert any("predates the DNS Private Resolver" in n for n in notes)
+    assert brownfield.compare(deployed, rebuilt) == []
+    found = changes(cfg, deployed)          # the current design has it on
+    assert found[("DNS", "enableDnsResolver")].risk == INFO
+    assert found[("DNS", "privateDnsZones added")].risk == INFO

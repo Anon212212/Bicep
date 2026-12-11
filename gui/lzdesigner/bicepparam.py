@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 
 from . import __version__
-from .model import LandingZoneConfig
+from .model import DEFAULT_PRIVATE_DNS_ZONES, LandingZoneConfig
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -28,6 +28,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     ("Network", [("hub_address_space", "hubAddressSpace"), ("enable_nat_gateway", "enableNatGateway"),
                  ("nva_mgmt_source_cidrs", "nvaMgmtSourceCidrs")]),
     ("Spokes", [("spokes", "spokes")]),
+    ("DNS", [("enable_dns_resolver", "enableDnsResolver"), ("ad_domain_name", "adDomainName"),
+             ("dns_forwarding_rules", "dnsForwardingRules"), ("private_dns_zones", "privateDnsZones")]),
     ("Resilience", [("zones", "zones"), ("nva_zones", "nvaZones"), ("enable_resource_locks", "enableResourceLocks")]),
     ("Firewall appliance", [("nva_vendor", "nvaVendor"), ("nva_ha_mode", "nvaHaMode"),
                             ("nva_license_type", "nvaLicenseType"),
@@ -124,6 +126,12 @@ def param_values(cfg: LandingZoneConfig) -> dict:
                             "sourceAddressPrefixes": list(r.source_address_prefixes),
                             "destinationPortRanges": list(r.destination_port_ranges)} for r in sp.nsg_rules]
                     v[sp.key] = item
+            elif field == "dns_forwarding_rules":
+                v = {r.name: {"domain": r.domain, "targets": list(r.targets)} for r in cfg.dns_forwarding_rules} or None
+            elif field == "ad_domain_name":
+                v = cfg.ad_domain_name or None
+            elif field == "private_dns_zones":
+                v = None if list(v) == DEFAULT_PRIVATE_DNS_ZONES else list(v)
             elif field in ("log_daily_quota_gb", "monthly_budget_amount", "dc_data_disk_size_gb",
                            "log_retention_days", "flow_log_retention_days", "nva_cpu_alert_threshold"):
                 v = int(v)

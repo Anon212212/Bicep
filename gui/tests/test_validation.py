@@ -87,3 +87,18 @@ def test_avd_needs_its_own_subscription(cfg):
     assert any("must be different" in i.message for i in validate(cfg))
     cfg.avd_subscription_id = ""
     assert "avd_subscription_id" in fields(validate(cfg))
+
+
+def test_dns_inputs(cfg):
+    from lzdesigner.model import DnsRule
+    cfg.ad_domain_name = "Corp_Contoso"
+    cfg.dns_forwarding_rules = [DnsRule("On-Prem", "corp.example.com", ["192.168.10.4", "not-an-ip"]),
+                                DnsRule("partner", "partner.example.", [])]
+    cfg.private_dns_zones = ["privatelink.vaultcore.azure.net", "Bad Zone"]
+    messages = " ".join(i.message for i in validate(cfg) if i.section == "Network")
+    for expected in ("AD domain must be", "name must be lowercase", "domain must end in a dot", "1–6 IPv4",
+                     "Private DNS zones must be"):
+        assert expected in messages
+    cfg.ad_domain_name, cfg.dns_forwarding_rules, cfg.private_dns_zones = "corp.contoso.com", [], []
+    cfg.enable_dns_resolver = False
+    assert any("need the DNS Private Resolver" in i.message for i in validate(cfg))

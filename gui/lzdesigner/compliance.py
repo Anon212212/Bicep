@@ -157,6 +157,11 @@ CONTROLS: list[Control] = [
             {"WAF": "SE:04", "NIS2": "Art. 21(2)(a)", "DORA": "Art. 9(4)(c)"},
             check=lambda c: all(sp.subscription != "connectivity" for sp in c.spokes),
             hint="Move workload spokes out of the connectivity subscription (Network tab → spoke → Subscription)."),
+    Control("SEC-19", "Central private DNS: Private Resolver and private endpoint zones in the hub", "Security",
+            {"WAF": "SE:06", "NIS2": "Art. 21(2)(a)", "DORA": "Art. 9(2)"},
+            check=lambda c: c.enable_dns_resolver and len(c.private_dns_zones) > 0,
+            hint="Keep the DNS Private Resolver and the private DNS zones on (Network tab) so PaaS services can be "
+                 "reached privately from every spoke."),
     Control("SEC-18", "Inspecting next-generation firewall in the hub (IDPS, TLS/app inspection)", "Security",
             {"WAF": "SE:06", "NIS2": "Art. 21(2)(a)", "DORA": "Art. 9(2)"},
             check=lambda c: c.nva_vendor != "linux",

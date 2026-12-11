@@ -172,7 +172,8 @@ def run_checks(templates):
         if is_expr(subnets):
             # Expression-built subnets: every subnet object except Bastion sets it.
             text = subnets
-            created = text.count("createObject('name', ")
+            # One addressPrefix per subnet ('name' also appears in nested objects such as delegations).
+            created = text.count("'addressPrefix', ")
             disabled = text.count("'defaultOutboundAccess', false()")
             bastion = text.count("'AzureBastionSubnet'")
             return None if disabled >= created - bastion else f"{created - bastion - disabled} subnet(s) keep default outbound access"

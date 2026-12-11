@@ -75,6 +75,34 @@ def default_spokes() -> list[Spoke]:
 
 
 @dataclass
+class DnsRule:
+    """Conditional forwarding through the DNS Private Resolver."""
+    name: str
+    domain: str                      # ends in a dot: corp.example.com.
+    targets: list[str] = field(default_factory=list)
+
+
+# main.bicep's privateDnsZones default in Azure public cloud (the template builds the
+# storage, SQL and ACR names from az.environment()). Left at this, the parameter file
+# omits the parameter, so the template's cloud-aware default applies.
+DEFAULT_PRIVATE_DNS_ZONES = [
+    "privatelink.blob.core.windows.net",
+    "privatelink.file.core.windows.net",
+    "privatelink.queue.core.windows.net",
+    "privatelink.table.core.windows.net",
+    "privatelink.dfs.core.windows.net",
+    "privatelink.vaultcore.azure.net",
+    "privatelink.database.windows.net",
+    "privatelink.azurewebsites.net",
+    "privatelink.azurecr.io",
+    "privatelink.monitor.azure.com",
+    "privatelink.oms.opinsights.azure.com",
+    "privatelink.ods.opinsights.azure.com",
+    "privatelink.agentsvc.azure-automation.net",
+]
+
+
+@dataclass
 class IdentityRegion:
     key: str
     location: str
@@ -108,6 +136,12 @@ class LandingZoneConfig:
     spokes: list[Spoke] = field(default_factory=default_spokes)
     enable_nat_gateway: bool = True
     nva_mgmt_source_cidrs: list[str] = field(default_factory=list)
+
+    # --- DNS -----------------------------------------------------------------
+    enable_dns_resolver: bool = True
+    ad_domain_name: str = ""                 # forwarded to every DC (rule ad-domain)
+    dns_forwarding_rules: list[DnsRule] = field(default_factory=list)
+    private_dns_zones: list[str] = field(default_factory=lambda: list(DEFAULT_PRIVATE_DNS_ZONES))
 
     # --- resilience --------------------------------------------------------
     resilience: str = "standard"             # designer helper (preset key or "custom")
@@ -328,9 +362,18 @@ class LandingZoneConfig:
         try:
             hub = ipaddress.IPv4Network(self.hub_address_space, strict=False)
             s = list(hub.subnets(new_prefix=hub.prefixlen + 3))
-            return {"nva_external": str(s[0]), "nva_internal": str(s[1]), "mgmt": str(s[2]), "bastion": str(s[3])}
+            return {"nva_external": str(s[0]), "nva_internal": str(s[1]), "mgmt": str(s[2]), "bastion": str(s[3]),
+                    "dns_inbound": str(s[5]), "dns_outbound": str(s[6])}
         except (ValueError, IndexError):
             return {}
+
+    def dns_resolver_ip(self) -> str | None:
+        """Inbound endpoint: host 4 of the inbound subnet (lib/network.bicep dnsResolverInboundIp)."""
+        sn = self.hub_subnets().get("dns_inbound")
+        return str(ipaddress.IPv4Network(sn).network_address + 4) if sn else None
+
+    def all_dc_ips(self) -> list[str]:
+        return [ip for r in self.identity_regions for ip in self.dc_ips(r)]
 
     @staticmethod
     def dc_subnet(address_space: str) -> str | None:
@@ -400,7 +443,9 @@ class LandingZoneConfig:
         data = {k: v for k, v in data.items() if k in known}
         regions = [IdentityRegion(**r) for r in data.pop("identity_regions", [])]
         spokes = data.pop("spokes", None)
+        rules = [DnsRule(**r) for r in data.pop("dns_forwarding_rules", [])]
         cfg = cls(**data)
+        cfg.dns_forwarding_rules = rules
         if regions:
             cfg.identity_regions = regions
         if spokes is not None:

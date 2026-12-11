@@ -20,6 +20,7 @@ Legend: ✅ implemented · ⚙️ implemented, off by default (cost or prerequis
 | Zone-redundant ILB frontend, HA Ports, 5 s probe / 2 failures (about 10 s failover) | ✅ | code | `modules/hub/ilb.bicep` |
 | Active-standby: floating VIP moved through the Azure API; redeploys keep it on the live node | ✅ | code + `scripts/pre-deploy.sh` | `modules/firewall/`, `scripts/vip-owner.sh` |
 | Zone-redundant Bastion and public IPs | ✅ | code | `modules/hub/bastion.bicep` |
+| DNS Private Resolver (managed, zone-redundant where the region supports it); AD forwarding to up to six DCs across regions | ✅ | code | `modules/hub/dns.bicep` |
 | Platform-orchestrated patching (`AutomaticByPlatform`), so firewalls and DCs are never rebooted together | ✅ | guardrail | `modules/hub/nva-linux.bicep`, `modules/identity/dc.bicep` |
 | Stateless Linux NVA rebuilt from code (Custom Script extension); no backup needed | ✅ | code | `modules/hub/nva-linux.bicep` |
 | `CanNotDelete` locks on hub VNet, workspaces, Key Vaults, identity VNets, DCs and vaults | ✅ | guardrail | `enableResourceLocks` |
@@ -57,7 +58,8 @@ Legend: ✅ implemented · ⚙️ implemented, off by default (cost or prerequis
 | Tier-0 RDP through the shared hub Bastion by default | ⚠️ | – | Set `identityAllowHubBastion = false` and use PAWs or a tier-0 Bastion. |
 | Tier-0 Key Vault firewall open unless `identityKeyVaultAllowedIps` is set | ⚠️ | – | Set it to the deployment agent's egress IPs. |
 | Workloads, connectivity and identity in separate subscriptions | ✅ | validation | subscription parameters |
-| Azure Policy (ALZ policy set), Defender for Cloud / Identity, PIM, Private DNS | ⛔ | – | Management-group layer. See `docs/identity.md`. |
+| Central DNS: DNS Private Resolver in the hub (static inbound IP, delegated subnets, NSG allowing only DNS from the VNets), AD domain and conditional forwarders, private endpoint zones linked to the hub and locked | ✅ | validation | `enableDnsResolver`, `adDomainName`, `dnsForwardingRules`, `privateDnsZones`, `modules/hub/dns.bicep`, `modules/shared/private-dns-zones.bicep` |
+| Azure Policy (ALZ policy set incl. DINE for private endpoint DNS), Defender for Cloud / Identity, PIM | ⛔ | – | Management-group layer. See `docs/identity.md` and `docs/togaf.md`. |
 
 ## 3. Cost Optimization
 

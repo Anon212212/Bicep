@@ -5,6 +5,7 @@
 A simple front end for this Bicep landing zone. It is ported from the [Terraform repo's designer](https://github.com/Anon212212/LandingZones/tree/main/gui) and opens its project files. Users pick options from dropdowns, switches and presets. As they do, the designer:
 
 - **draws the architecture live**: NVAs, DCs, regions, zones and IPs follow the choices,
+- **plans central DNS**: a DNS Private Resolver in the hub, AD and conditional forwarding rules, and the private endpoint zones (compliance control SEC-19),
 - **validates every input** with the same rules as `lib/validation.bicep` (plus overlap and region checks), and the integration tests prove the two agree,
 - **enforces the compliance baseline** for the frameworks you switch on (WAF always, plus NIS2 and DORA), locking the settings they require,
 - **writes `environments/<env>.bicepparam`** for `main.bicep`, and exports the diagram (editable draw.io), a compliance report and a re-openable project file,
@@ -50,7 +51,7 @@ For a desktop window instead of a browser tab, install `pywebview` and run with 
 ## Workflow
 
 1. **Basics**: org prefix, environment, owner and cost centre (mandatory tags), primary region, and the five subscriptions: connectivity, identity, shared services, production and AVD.
-2. **Network**: one base `/16`. Every address space is planned for you (or switch to manual). Add, rename or remove **spokes**, choose each spoke's **subscription** (connectivity, shared services, production or AVD), and give each one NSG rules. Choose NAT Gateway egress.
+2. **Network**: one base `/16`. Every address space is planned for you (or switch to manual). Add, rename or remove **spokes**, choose each spoke's **subscription** (connectivity, shared services, production or AVD), and give each one NSG rules. Choose NAT Gateway egress. Under **DNS**, keep the DNS Private Resolver (the hint shows the inbound IP every spoke will use), enter the AD domain to forward to the DCs, add conditional forwarding rules, and pick the private endpoint zones.
 3. **Firewall**: choose the hub firewall vendor, its **high availability** mode (active/active behind the internal load balancer, active/standby with Azure API failover, or single), the **licence** (BYOL or Marketplace PAYG), a VM size (≥ 4 vCPUs for vendors), and whether `scripts/pre-deploy.sh` accepts the Marketplace terms. The panel below explains routing, NIC layout, management and licensing for your choice.
 4. **Resilience**: Standard / High / Maximum, or fine-tune zones, NVA size and delete locks.
 5. **Identity**: identity regions and DC zones, DC size and image, backup redundancy, tier-0 access and Key Vault firewall.
@@ -88,6 +89,8 @@ Under it, **Networks in Azure** compares the design's VNets with the tenant's, f
 For a new landing zone in a busy tenant, **Find free address space** (Network tab) picks the first /16 whose whole plan, every identity region included, overlaps no VNet you can see.
 
 ![Changes against Azure: a firewall vendor change marked red, an unmanaged setting, and a spoke VNet left behind by an earlier design](../docs/images/designer-brownfield.png)
+
+A deployment made before the DNS Private Resolver existed imports with the resolver off and no private DNS zones, so nothing changes until you switch it on (an amber change appears if you turn it off on a landing zone that has it).
 
 Everything is read-only: deployment history, Resource Graph and the pre-flight calls need Reader on the subscriptions.
 

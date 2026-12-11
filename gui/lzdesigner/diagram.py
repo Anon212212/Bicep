@@ -30,7 +30,8 @@ C = {
     "lz_avd": "#8E562E",
 }
 
-SPOKE_TOP, SPOKE_ROW_H = 618, 232
+SPOKE_TOP, SPOKE_ROW_H = 706, 232
+HUB_BOTTOM = 633                        # spokes peer from here
 LZ_STYLE = {"shared": ("Shared services subscription", C["lz_shared"]),
             "prod": ("Production subscription", C["lz_prod"]),
             "avd": ("AVD subscription", C["lz_avd"])}
@@ -130,7 +131,7 @@ def build(cfg: LandingZoneConfig) -> Model:
            ["Connectivity subscription", f"{_region_name(cfg.location)} · rg-{cfg.org_prefix}-connectivity-{cfg.environment}-{_region_short(cfg.location)}"],
            stroke=C["blue"], fill=C["blue_bg"], sw=2)
     hs = cfg.hub_subnets()
-    m.node("hub", 40, 200, 960, 345, "container", ["Hub VNet", f"vnet-{cfg.org_prefix}-hub · {cfg.hub_address_space}"],
+    m.node("hub", 40, 200, 960, HUB_BOTTOM - 200, "container", ["Hub VNet", f"vnet-{cfg.org_prefix}-hub · {cfg.hub_address_space}"],
            parent="sub_conn", stroke=C["green"], fill="#FFFFFF")
     m.node("sn_ext", 60, 248, 610, 110, "subnet", [f"snet-nva-external · {hs.get('nva_external', '?')}"], parent="hub")
     m.node("sn_int", 60, 372, 610, 115, "subnet", [f"snet-nva-internal · {hs.get('nva_internal', '?')}"], parent="hub")
@@ -179,6 +180,26 @@ def build(cfg: LandingZoneConfig) -> Model:
     m.node("sn_bas", 690, 372, 290, 115, "subnet", [f"AzureBastionSubnet · {hs.get('bastion', '?')}"], parent="hub")
     m.node("bastion", 710, 408, 250, 66, "res", [f"Azure Bastion · {cfg.bastion_sku}", "zone-redundant", "only admin entry point"],
            parent="sn_bas", stroke=C["blue"])
+    # DNS row: Private Resolver endpoints and the central private DNS zones.
+    if cfg.enable_dns_resolver:
+        m.node("sn_dns_in", 60, 498, 340, 78, "subnet", [f"snet-dns-inbound · {hs.get('dns_inbound', '?')}"], parent="hub")
+        m.node("dns_in", 75, 522, 310, 46, "res", ["DNS Private Resolver", f"inbound endpoint {cfg.dns_resolver_ip() or '?'}"],
+               parent="sn_dns_in", stroke=C["blue"])
+        rules = len(cfg.dns_forwarding_rules) + (1 if cfg.ad_domain_name else 0)
+        target = f"{cfg.ad_domain_name} → DCs" if cfg.ad_domain_name else "AD domain: set after promotion"
+        m.node("sn_dns_out", 415, 498, 340, 78, "subnet", [f"snet-dns-outbound · {hs.get('dns_outbound', '?')}"],
+               parent="hub")
+        m.node("dns_out", 430, 522, 310, 46, "res",
+               [f"Forwarding ruleset · {rules} rule{'s' if rules != 1 else ''}", target], parent="sn_dns_out",
+               stroke=C["blue"])
+    else:
+        m.node("dns_in", 60, 510, 695, 54, "res", ["Azure-provided DNS", "no DNS Private Resolver: spokes use Azure DNS"],
+               parent="hub", stroke=C["off"])
+    zones = len(cfg.private_dns_zones)
+    m.node("dns_zones", 770, 498, 210, 78, "res",
+           ["Private DNS zones", f"{zones} privatelink zone{'s' if zones != 1 else ''}" if zones else "none",
+            f"rg-{cfg.org_prefix}-dns · linked to hub"], parent="hub", stroke=C["blue"] if zones else C["off"])
+
     notes = [vendor.label if vendor else cfg.nva_vendor, "NSG on every subnet", "private subnets"]
     if cfg.nva_ha_mode == "active-standby" and not linux:
         notes.append("HA sync subnet")
@@ -190,7 +211,7 @@ def build(cfg: LandingZoneConfig) -> Model:
         notes.append("encryption at host")
     if cfg.enable_resource_locks:
         notes.append("delete locks")
-    m.node("hub_note", 60, 498, 920, 34, "note", [" · ".join(notes)], parent="hub")
+    m.node("hub_note", 60, 586, 920, 34, "note", [" · ".join(notes)], parent="hub")
 
     ilb = next_hop
     # Spokes grouped by subscription so each landing zone forms one frame.
@@ -253,9 +274,9 @@ def build(cfg: LandingZoneConfig) -> Model:
             f"€{cfg.monthly_budget_amount:,.0f} / month" if cfg.monthly_budget_amount > 0 else "no budget set",
             f"owner: {cfg.owner or '—'}"], parent="mgmt_rg", stroke=C["blue"])
     m.node("mgmt_note", 60, 965 + dy, 920, 34, "note",
-           ["Azure Monitor Agent + DCR on NVAs · CI: fmt / validate / test / tflint / checkov" if linux else
+           ["Azure Monitor Agent + DCR on NVAs · CI: build / lint / bicep test / guardrails / PSRule" if linux else
             f"{vendor.label if vendor else 'Firewall'} logs: forward syslog / vendor connector to Log Analytics · "
-            "CI: fmt / validate / test / tflint / checkov"], parent="mgmt_rg")
+            "CI: build / lint / bicep test / guardrails / PSRule"], parent="mgmt_rg")
 
     # ---------------------------------------------------------- identity
     m.node("sub_id", 1060, 150, 580, id_bottom - 150, "container",
@@ -321,7 +342,7 @@ def build(cfg: LandingZoneConfig) -> Model:
     for key, x, w, row, y in spoke_boxes:
         if row == 0:  # later rows are labelled "peered to hub" to keep the drawing clean
             cx = round(x + w / 2)
-            m.edge(f"e_peer_{key}", "hub", f"vnet_{key}", [(cx, 545), (cx, y)], "peering", "peering")
+            m.edge(f"e_peer_{key}", "hub", f"vnet_{key}", [(cx, HUB_BOTTOM), (cx, y)], "peering", "peering")
 
     m.node("legend", 20, body_bottom + 18, 1620, 40, "legend", [])
     return m

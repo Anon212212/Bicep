@@ -17,14 +17,21 @@ func prefixLength(cidr string) int => parseCidr(cidr).cidr
 func subnetOf(cidr string, newBits int, index int) string => cidrSubnet(cidr, prefixLength(cidr) + newBits, index)
 
 @export()
-@description('Hub subnets: four (five in active-standby) equal subnets, newBits = 3. A /24 gives /27s.')
+@description('Hub subnets: equal subnets, newBits = 3 (a /24 gives /27s). hasync only in third-party active-standby; dnsInbound / dnsOutbound only with the DNS Private Resolver.')
 func hubSubnets(hubAddressSpace string) object => {
   nvaExternal: subnetOf(hubAddressSpace, 3, 0)
   nvaInternal: subnetOf(hubAddressSpace, 3, 1)
   mgmt: subnetOf(hubAddressSpace, 3, 2)
   bastion: subnetOf(hubAddressSpace, 3, 3)
   hasync: subnetOf(hubAddressSpace, 3, 4)
+  dnsInbound: subnetOf(hubAddressSpace, 3, 5)
+  dnsOutbound: subnetOf(hubAddressSpace, 3, 6)
 }
+
+@export()
+@description('DNS Private Resolver inbound endpoint: host 4 of the inbound subnet (10.145.0.164 for a 10.145.0.0/24 hub). Spokes use it as their DNS server; point on-premises conditional forwarders and the DCs\' forwarders at it.')
+func dnsResolverInboundIp(hubAddressSpace string) string => hostIp(hubSubnets(hubAddressSpace).dnsInbound, 4)
+
 
 @export()
 @description('How many firewalls the hub runs: 1 (single), 2 (active-standby) or one per zone (active-active).')

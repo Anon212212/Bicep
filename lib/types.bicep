@@ -129,3 +129,10 @@ type inboundRule = {
   protocol: ('Tcp' | 'Udp')
   port: int
 }
+
+@export()
+@description('Conditional forwarding through the DNS Private Resolver: queries for domain (ending in a dot, e.g. corp.contoso.com.) go to targets (IPv4 addresses, port 53).')
+type dnsForwardingRule = {
+  domain: string
+  targets: string[]
+}

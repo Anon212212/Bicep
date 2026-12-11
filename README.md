@@ -24,6 +24,7 @@ It is the Bicep port of [Anon212212/LandingZones](https://github.com/Anon212212/
 - **Hub & spoke networking.** Every spoke routes `0.0.0.0/0` through the hub firewall. All subnets are private, and Internet egress leaves through a NAT Gateway.
 - **The firewall you want:** the built-in Linux router, **Fortinet FortiGate**, **Palo Alto VM-Series**, **SonicWall NSv** or **Netgate pfSense Plus**. Run it as an active/active pair behind a load balancer, an active/standby pair with Azure API failover, or a single appliance.
 - **Tier-0 identity, isolated and redundant.** Domain controllers sit in a dedicated subscription across two or more regions and two or more zones. Each region has an immutable Recovery Services vault.
+- **Central DNS.** An Azure DNS Private Resolver in the hub answers every spoke, forwards your AD domain to the domain controllers, and resolves the private endpoint zones (`privatelink.*`) that are kept centrally in the connectivity subscription.
 - **Workloads in their own subscriptions.** Shared services, production and Azure Virtual Desktop each get a landing-zone subscription. Add as many spokes as you need, each with its own NSG rules.
 - **Operations built in:** Log Analytics, VNet flow logs with Traffic Analytics, alerts, delete locks, mandatory tags and a monthly budget.
 - **Compliance as code.** Every rule is checked before anything is created: invalid input stops the deployment with a list of what's wrong. Static guardrail tests check the compiled templates on every pull request.
@@ -35,7 +36,7 @@ It is the Bicep port of [Anon212212/LandingZones](https://github.com/Anon212212/
 
 | Subscription | Contents | Parameter |
 |---|---|---|
-| **Connectivity** | Hub VNet, firewall, Bastion, NAT Gateway, platform monitoring | `connectivitySubscriptionId` (the one you deploy to) |
+| **Connectivity** | Hub VNet, firewall, Bastion, NAT Gateway, DNS Private Resolver, private DNS zones, platform monitoring | `connectivitySubscriptionId` (the one you deploy to) |
 | **Identity (tier-0)** | DCs in two regions × two zones, a Recovery Services vault per region, tier-0 Key Vault and Log Analytics | `identitySubscriptionId` |
 | **Shared services** | The `shared` spoke: resource group, VNet, NSG, route table, peered to the hub | `sharedServicesSubscriptionId` |
 | **Production** | The `prod` spoke | `productionSubscriptionId` |
@@ -66,6 +67,25 @@ flowchart TB
 ```
 
 Every spoke subnet has a route table that sends `0.0.0.0/0` to the firewall, with BGP route propagation off, so nothing bypasses it. The DCs of different regions replicate over direct mesh peering, so replication survives a firewall outage.
+
+### DNS
+
+```mermaid
+flowchart LR
+    SP["Spoke VMs"] -->|"VNet DNS server<br/>10.145.0.164"| IN["Resolver inbound endpoint<br/>snet-dns-inbound"]
+    IN --> R["DNS Private Resolver"]
+    R -->|"privatelink.* zones<br/>linked to the hub"| PZ["Private DNS zones<br/>rg-…-dns-…"]
+    R -->|"forwarding ruleset<br/>corp.contoso.com."| OUT["Outbound endpoint<br/>snet-dns-outbound"] --> DC["Domain controllers"]
+    R -->|everything else| AZ["Azure DNS / Internet"]
+```
+
+With `enableDnsResolver` (default `true`) the hub gets two delegated `/27`s, a resolver with a static inbound IP (`.164`) and an outbound endpoint, and a forwarding ruleset linked to the hub. Every spoke VNet uses the inbound IP as its DNS server. Spoke-to-hub traffic follows the peering route, which is more specific than the `0.0.0.0/0` UDR, so DNS queries don't cross the firewall.
+
+- **AD domain.** Set `adDomainName` (for example `corp.contoso.com`) and a rule `ad-domain` forwards it to the first six DC IPs. Add more conditional forwarders (on-premises, partners) with `dnsForwardingRules`.
+- **Private endpoints.** `privateDnsZones` creates the `privatelink.*` zones (13 common ones by default: Key Vault, Blob, File, Queue, Table, DFS, SQL, ACR, App Service, Azure Monitor) in `rg-<org>-dns-<env>-<region>`, linked to the hub and locked. Point private endpoint DNS zone groups at the `privateDnsZoneIds` output.
+- **Identity.** The identity VNets keep using the DCs directly (`identityDnsServers`). The DCs' own forwarders can point at the inbound IP to resolve the private endpoint zones.
+
+Turn the resolver off (`enableDnsResolver = false`) to keep Azure-provided DNS. `adDomainName` and `dnsForwardingRules` are then rejected.
 
 ### Hub firewall options
 
@@ -111,7 +131,8 @@ Each region in `identityRegions` gets its own resource groups, VNet, NSG (AD DS 
 
 | Network | CIDR | Notes |
 |---|---|---|
-| Hub | `10.145.0.0/24` | `/27`s: firewall external `.0`, internal `.32`, mgmt `.64`, `AzureBastionSubnet` `.96`, HA sync `.128` |
+| Hub | `10.145.0.0/24` | `/27`s: firewall external `.0`, internal `.32`, mgmt `.64`, `AzureBastionSubnet` `.96`, HA sync `.128`, DNS inbound `.160`, DNS outbound `.192` |
+| DNS resolver | `10.145.0.164` | Static inbound endpoint IP: the DNS server of every spoke |
 | Firewall next hop | `10.145.0.36` | ILB frontend (active-active) or floating VIP (active-standby); `.37` for single |
 | Spokes | `10.145.1.0/24`, `10.145.2.0/24`, `10.145.3.0/24` | shared, prod, avd |
 | Identity | `10.145.4.0/24` (northeurope), `10.146.4.0/24` (westeurope) | DCs at `.4`, `.5` |
@@ -206,13 +227,13 @@ It needs no Azure credentials and runs:
 
 1. **Build and lint** every template. Security-relevant linter rules are errors (`bicepconfig.json`), and any warning fails the run.
 2. **Build every parameter file** against its template.
-3. **Unit tests** for `lib/` with `bicep test` (`tests/lib.tests.bicep`): addressing, CAF names, vendor NIC order and day-0 config, and every validation rule (each mistake must produce its message, and a valid design none).
+3. **Unit tests** for `lib/` with `bicep test` (`tests/lib.tests.bicep`, 43 tests): addressing, CAF names, vendor NIC order and day-0 config, and every validation rule (each mistake must produce its message, and a valid design none).
 4. **Guardrails** (`tests/guardrails.py`) over the compiled templates and every nested module. Key Vaults use RBAC, purge protection and 90-day soft delete. Storage has TLS 1.2 and no public access. VMs use Trusted Launch, platform patching and SSH keys only. NSGs allow no inbound from the Internet and end in deny-all. Subnets have no implicit outbound access. Custom roles have no wildcards. Secrets are `@secure()` and never output. Backups have soft delete and immutability. Diagnostics and delete locks are present, and resource groups are tagged. Each check must match at least one resource, so it can't pass by finding nothing.
 5. A **dry run of `pre-deploy.sh`** against the example environment.
 6. **shellcheck** on the scripts.
 7. The **designer's tests** (`gui/tests`, when pytest is installed). Among them, every generated parameter file must build and pass `lib/validation.bicep`, and every mistake the designer rejects must also be rejected by Bicep.
 
-See [docs/well-architected.md](docs/well-architected.md) for how each control maps to the WAF pillars, NIS2 and DORA.
+See [docs/well-architected.md](docs/well-architected.md) for how each control maps to the WAF pillars, NIS2 and DORA, and [docs/togaf.md](docs/togaf.md) for a TOGAF architecture review: ADM phases, principles, building blocks, gaps and roadmap.
 
 ## Third-party firewalls for client subscriptions
 
@@ -244,6 +265,7 @@ See [modules/nva-firewall/README.md](modules/nva-firewall/README.md) for routing
 | Validation | `validation` blocks on variables | `lib/validation.bicep` collects every broken rule; `fail()` stops the deployment before anything is created |
 | Removing resources | `terraform apply` deletes what you removed | Deployments are incremental: removing a spoke or region from the parameters **does not delete it**. Delete it yourself (locks first) |
 | Plan | `terraform plan` | `az deployment sub what-if` |
+| DNS | Azure-provided DNS (Private DNS out of scope) | DNS Private Resolver, AD forwarding and central private endpoint zones (Bicep only) |
 
 ## Key parameters
 
@@ -257,6 +279,7 @@ See [modules/nva-firewall/README.md](modules/nva-firewall/README.md) for routing
 | `nvaAcceptMarketplaceTerms` | `false` | Let `pre-deploy.sh` accept the image terms |
 | `nvaFortigateLicenseTokensSecretName`, `nvaPaloAltoBootstrapAccessKeySecretName` | `''` | Key Vault secrets you store yourself (FortiFlex tokens, bootstrap storage key) |
 | `identityDnsServers`, `identityAdminSourceCidrs`, `identityAllowHubBastion`, `identityKeyVaultAllowedIps` | `[]`, `[]`, `true`, `[]` | Tier-0 DNS cutover and admin access |
+| `enableDnsResolver`, `adDomainName`, `dnsForwardingRules`, `privateDnsZones` | `true`, `''`, `{}`, 13 `privatelink.*` zones | Central DNS: resolver, AD and conditional forwarders, private endpoint zones |
 | `enableResourceLocks`, `enableFlowLogs`, `enableNatGateway` | `true` | Reliability, visibility and egress |
 | `bastionSku`, `logRetentionDays`, `logDailyQuotaGb`, `monthlyBudgetAmount`, `budgetStartDate` | `Standard`, `90`, `-1`, `0`, `''` | Cost levers and budget |
 | `nvaEncryptionAtHost`, `ddosProtectionPlanId` | `false`, `''` | Optional hardening (register the feature / bring a plan) |
@@ -272,12 +295,12 @@ lib/                           pure functions and types shared by templates, tes
   types.bicep  naming.bicep  network.bicep  firewall.bicep  validation.bicep
 modules/
   management/                  Log Analytics, flow-log storage, DCR, action group
-  hub/                         hub network + NSGs, Bastion, ILB, built-in Linux NVA
+  hub/                         hub network + NSGs, Bastion, ILB, built-in Linux NVA, DNS Private Resolver
   firewall/                    vendor appliance (all four vendors) + failover identity
   identity/                    tier-0 platform, per-region network, DCs, backup
   spoke/                       workload spoke (own subscription)
   monitoring/                  alerts, DC alerts, budget
-  shared/                      Key Vault, peering, flow log
+  shared/                      Key Vault, peering, flow log, private DNS zones
   nva-firewall/                client firewall framework (own subscription)
 environments/                  production.bicepparam + clients/*.bicepparam
 scripts/
@@ -288,6 +311,6 @@ scripts/
   vip-owner.sh                 which active-standby firewall holds the VIP
 tests/                         run.sh, lib unit tests (bicep test), guardrails.py
 gui/                           Landing Zone Designer (NiceGUI): writes environments/<env>.bicepparam
-docs/                          well-architected.md, identity.md, designer screenshots
+docs/                          well-architected.md, togaf.md, identity.md, designer screenshots
 .github/workflows/             bicep.yml (checks), deploy.yml (what-if / deploy)
 ```

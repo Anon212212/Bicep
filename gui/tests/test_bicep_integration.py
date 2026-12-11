@@ -14,7 +14,7 @@ import pytest
 
 from conftest import ROOT, needs_bicep
 from lzdesigner import bicepparam, compliance
-from lzdesigner.model import NsgRule
+from lzdesigner.model import DnsRule, NsgRule
 from lzdesigner.validation import validate
 
 pytestmark = needs_bicep
@@ -76,6 +76,42 @@ def test_designer_output_passes_bicep_validation(cfg, param_file, preset, framew
      "must not allow inbound traffic from the Internet"),
 ])
 def test_designer_and_bicep_reject_the_same_mistakes(cfg, param_file, mutate, bicep_says):
+    mutate(cfg)
+    assert validate(cfg), "the designer should flag this"
+    path = param_file(bicepparam.render(cfg))
+    errors = lz_plan.landing_zone_errors(str(path))
+    assert any(bicep_says in e for e in errors), errors
+
+
+@pytest.mark.parametrize("setup", [
+    lambda c: (setattr(c, "ad_domain_name", "corp.contoso.com"),
+               setattr(c, "dns_forwarding_rules", [DnsRule("onprem", "corp.example.com.", ["192.168.10.4", "192.168.10.5"])]),
+               setattr(c, "private_dns_zones", ["privatelink.vaultcore.azure.net", "privatelink.postgres.database.azure.com"])),
+    lambda c: (setattr(c, "enable_dns_resolver", False), setattr(c, "private_dns_zones", [])),
+])
+def test_dns_designs_pass_bicep_validation(cfg, param_file, setup):
+    setup(cfg)
+    assert validate(cfg) == []
+    path = param_file(bicepparam.render(cfg))
+    build(path)
+    assert lz_plan.landing_zone_errors(str(path)) == []
+
+
+@pytest.mark.parametrize("mutate,bicep_says", [
+    (lambda c: (setattr(c, "enable_dns_resolver", False), setattr(c, "ad_domain_name", "corp.contoso.com")),
+     "need the DNS Private Resolver"),
+    (lambda c: setattr(c, "ad_domain_name", "corp"), "adDomainName must be a DNS domain"),
+    (lambda c: c.dns_forwarding_rules.append(DnsRule("onprem", "corp.example.com", ["192.168.10.4"])),
+     "needs a domain ending in a dot"),
+    (lambda c: c.dns_forwarding_rules.append(DnsRule("onprem", "corp.example.com.", ["192.168.10.400"])),
+     "1-6 IPv4 targets"),
+    (lambda c: (setattr(c, "ad_domain_name", "corp.contoso.com"),
+                c.dns_forwarding_rules.append(DnsRule("corp", "corp.contoso.com.", ["192.168.10.4"]))),
+     "only one DNS forwarding rule"),
+    (lambda c: setattr(c, "private_dns_zones", ["privatelink.vaultcore.azure.net"] * 2),
+     "privateDnsZones must be unique"),
+])
+def test_designer_and_bicep_reject_the_same_dns_mistakes(cfg, param_file, mutate, bicep_says):
     mutate(cfg)
     assert validate(cfg), "the designer should flag this"
     path = param_file(bicepparam.render(cfg))

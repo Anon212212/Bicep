@@ -21,6 +21,20 @@ SSH_KEY = re.compile(r"^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp(256|384|521)) [A-Za-
 PORTS = re.compile(r"^(\*|\d{1,5}(-\d{1,5})?)$")
 SERVICE_TAGS = {"VirtualNetwork", "AzureLoadBalancer", "Internet", "*", "Any"}
 RESERVED_USERS = {"administrator", "admin", "user", "guest", "root"}
+DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+RULE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,79}$")
+
+
+def is_dns_name(name: str) -> bool:
+    """Dot-separated lowercase labels without a trailing dot (lib/validation.bicep isDnsName)."""
+    return 1 <= len(name or "") <= 253 and all(DNS_LABEL.match(label) for label in name.split("."))
+
+
+def is_ipv4(value: str) -> bool:
+    try:
+        return isinstance(ipaddress.ip_address(value), ipaddress.IPv4Address) and value.count(".") == 3
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -124,6 +138,36 @@ def validate(cfg: LandingZoneConfig) -> list[Issue]:
             add("nva_mgmt_source_cidrs", f"'{c}' is not a valid CIDR.", "Security")
         elif _cidr(c).prefixlen == 0:
             add("nva_mgmt_source_cidrs", "SSH must never be open to 0.0.0.0/0.", "Security")
+
+    # DNS
+    rules = cfg.dns_forwarding_rules
+    if not cfg.enable_dns_resolver and (cfg.ad_domain_name or rules):
+        add("enable_dns_resolver", "The AD domain and forwarding rules need the DNS Private Resolver.", "Network")
+    if cfg.ad_domain_name and not (is_dns_name(cfg.ad_domain_name) and "." in cfg.ad_domain_name):
+        add("ad_domain_name", "AD domain must be a DNS domain such as corp.contoso.com (lowercase, no trailing dot).",
+            "Network")
+    names = [r.name for r in rules]
+    for r in rules:
+        where = f"Forwarding rule '{r.name}'"
+        if not RULE_NAME.match(r.name or ""):
+            add("dns_forwarding_rules", f"{where}: name must be lowercase letters, digits or hyphens, starting with a "
+                                        "letter.", "Network")
+        if r.name == "ad-domain" and cfg.ad_domain_name:
+            add("dns_forwarding_rules", f"{where}: the name ad-domain is reserved for the AD domain.", "Network")
+        if not (r.domain.endswith(".") and is_dns_name(r.domain[:-1])):
+            add("dns_forwarding_rules", f"{where}: domain must end in a dot, e.g. corp.example.com.", "Network")
+        if not 1 <= len(r.targets) <= 6 or not all(is_ipv4(t) for t in r.targets):
+            add("dns_forwarding_rules", f"{where}: needs 1–6 IPv4 DNS servers.", "Network")
+    if len(set(names)) != len(names):
+        add("dns_forwarding_rules", "Forwarding rule names must be unique.", "Network")
+    domains = [r.domain for r in rules] + ([cfg.ad_domain_name + "."] if cfg.ad_domain_name else [])
+    if len(set(domains)) != len(domains):
+        add("dns_forwarding_rules", "Each domain can have only one forwarding rule (the AD domain has its own).",
+            "Network")
+    zones = cfg.private_dns_zones
+    if not all(is_dns_name(z) for z in zones) or len(set(zones)) != len(zones):
+        add("private_dns_zones", "Private DNS zones must be unique DNS names such as privatelink.vaultcore.azure.net.",
+            "Network")
 
     # Spokes
     keys = [sp.key for sp in cfg.spokes]

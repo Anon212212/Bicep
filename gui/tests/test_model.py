@@ -64,3 +64,12 @@ def test_old_projects_still_open(cfg):
     data.pop("budget_start_date")
     again = LandingZoneConfig.from_json(json.dumps(data))
     assert again.hub_address_space == cfg.hub_address_space and again.budget_start_date.endswith("-01")
+
+
+def test_dns_resolver_address_and_rules_round_trip(cfg):
+    from lzdesigner.model import DnsRule, LandingZoneConfig
+    assert cfg.dns_resolver_ip() == "10.145.0.164"
+    assert cfg.hub_subnets()["dns_outbound"] == "10.145.0.192/27"
+    cfg.dns_forwarding_rules = [DnsRule("onprem", "corp.example.com.", ["192.168.10.4"])]
+    again = LandingZoneConfig.from_json(cfg.to_json())
+    assert again.dns_forwarding_rules == cfg.dns_forwarding_rules

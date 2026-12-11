@@ -23,7 +23,7 @@ from lzdesigner import azure, bicepparam, brownfield, compliance, diagram, prici
 from lzdesigner.catalog import (BACKUP_MODES, BASTION_SKUS, DC_IMAGES, ENVIRONMENTS,  # noqa: E402
                                 NVA_HA_MODES, NVA_VENDOR_SIZES, NVA_VENDORS, REGIONS, RESILIENCE_PRESETS,
                                 VM_SIZES)
-from lzdesigner.model import SPOKE_SUBSCRIPTIONS, LandingZoneConfig  # noqa: E402
+from lzdesigner.model import DEFAULT_PRIVATE_DNS_ZONES, SPOKE_SUBSCRIPTIONS, DnsRule, LandingZoneConfig  # noqa: E402
 from lzdesigner.validation import validate  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -232,6 +232,56 @@ class Designer:
         self.lock("enable_nat_gateway", ui.switch("NAT Gateway for Internet egress").bind_value(c, "enable_nat_gateway")
                   .on_value_change(self.changed))
         ui.label("Gives the NVAs a fixed public egress IP. Azure default outbound access is retired.").classes("lz-hint")
+        self.section("DNS")
+        self.dns_view()
+
+    @ui.refreshable
+    def dns_view(self) -> None:
+        c = self.cfg
+        ui.switch("DNS Private Resolver in the hub",
+                  value=c.enable_dns_resolver,
+                  on_change=lambda e: (setattr(c, "enable_dns_resolver", e.value), self.dns_view.refresh(),
+                                       self.changed()))
+        if not c.enable_dns_resolver:
+            ui.label("Spokes use Azure-provided DNS: they can't resolve the AD domain, on-premises names or the "
+                     "private DNS zones below unless you add DNS servers yourself.").classes("lz-hint")
+        else:
+            ui.label(f"Spokes use the inbound endpoint {c.dns_resolver_ip() or '?'} as their DNS server. Queries "
+                     "for the private DNS zones are answered in the hub; the domains below are forwarded. Point "
+                     "on-premises conditional forwarders, and the DCs' forwarders for privatelink zones, at the "
+                     "same address.").classes("lz-hint")
+            ui.input("Active Directory domain (forwarded to every DC)", placeholder="corp.contoso.com") \
+                .bind_value(c, "ad_domain_name", forward=lambda v: (v or "").strip().lower()) \
+                .on_value_change(self.changed).props("outlined dense").classes("w-full")
+            ui.label("Set it once the forest exists: the resolver then sends the domain to "
+                     f"{', '.join(c.all_dc_ips()[:6]) or 'the DCs'}.").classes("lz-hint")
+            for r in c.dns_forwarding_rules:
+                with ui.row().classes("w-full no-wrap items-center gap-2"):
+                    ui.input("Rule").bind_value(r, "name", forward=lambda v: (v or "").strip().lower()) \
+                        .on_value_change(self.changed).props("outlined dense").classes("w-28")
+                    ui.input("Domain (ends in .)", placeholder="corp.example.com.") \
+                        .bind_value(r, "domain", forward=lambda v: (v or "").strip().lower()) \
+                        .on_value_change(self.changed).props("outlined dense").classes("grow")
+                    ui.input("DNS servers", placeholder="192.168.10.4, 192.168.10.5") \
+                        .bind_value(r, "targets", forward=parse_list, backward=join_list) \
+                        .on_value_change(self.changed).props("outlined dense").classes("w-44")
+                    ui.button(icon="delete", on_click=lambda r_=r: (c.dns_forwarding_rules.remove(r_),
+                                                                     self.dns_view.refresh(), self.changed())) \
+                        .props("flat dense round")
+            ui.button("Add forwarding rule", icon="add",
+                      on_click=lambda: (c.dns_forwarding_rules.append(
+                          DnsRule(f"rule{len(c.dns_forwarding_rules) + 1}", "", [])), self.dns_view.refresh(),
+                          self.changed())).props("flat dense no-caps")
+            ui.label("For on-premises or partner domains. Their DNS servers need a route from the hub (VPN or "
+                     "ExpressRoute).").classes("lz-hint")
+        options = list(dict.fromkeys(DEFAULT_PRIVATE_DNS_ZONES + c.private_dns_zones))
+        ui.select(options, multiple=True, label="Private DNS zones (linked to the hub)",
+                  value=list(c.private_dns_zones), new_value_mode="add-unique",
+                  on_change=lambda e: (setattr(c, "private_dns_zones", [z.strip().lower() for z in e.value or []]),
+                                       self.changed())) \
+            .props("outlined dense use-chips use-input").classes("w-full")
+        ui.label("Private endpoints anywhere in the landing zone register in these zones (rg-"
+                 f"{c.org_prefix}-dns). Type to add another privatelink zone.").classes("lz-hint")
 
     @ui.refreshable
     def free_space_view(self) -> None:
@@ -967,7 +1017,7 @@ class Designer:
     def after_load(self) -> None:
         """Rebuild the views built from values or object lists, which don't follow bindings."""
         for view in (self.identity_regions_view, self.resilience_cards, self.manual_addresses,
-                     self.spokes_view, self.firewall_view, self.subscription_fields):
+                     self.spokes_view, self.firewall_view, self.subscription_fields, self.dns_view):
             view.refresh()
         self.changed()
 

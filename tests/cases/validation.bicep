@@ -37,6 +37,10 @@ var baseline = {
   monthlyBudgetAmount: 0
   alertEmailAddresses: []
   budgetStartDate: ''
+  enableDnsResolver: true
+  adDomainName: ''
+  dnsForwardingRules: {}
+  privateDnsZones: ['privatelink.vaultcore.azure.net', 'privatelink.azurewebsites.net']
 }
 
 var errors = landingZoneErrors(shallowMerge([baseline, overrides]))

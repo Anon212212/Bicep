@@ -85,7 +85,7 @@ The deployment builds the servers ready for promotion: a Custom Script extension
 
 4. **Sites and Services**: create one AD site per region with its identity subnet (`10.145.4.0/24`, `10.146.4.0/24`) and a site link between them. Map the spoke subnets to the primary site.
 
-5. **DNS cutover**: set `identityDnsServers` to the output `identityDcIps` (local region first) and deploy again. Then point the spoke VNets at the DCs, or at a DNS Private Resolver that forwards to them.
+5. **DNS cutover**: set `identityDnsServers` to the output `identityDcIps` (local region first) and deploy again. Set `adDomainName` so the hub's DNS Private Resolver forwards the AD domain to the DCs: the spokes already use the resolver's inbound IP (`dnsResolverInboundIp` output) as their DNS server. On the DCs, set the DNS forwarder to the inbound IP so they resolve the private endpoint zones (`privatelink.*`) too.
 
 6. **After promotion**:
    - Rotate the build admin password (it's now a domain account) and store the new value under the same secret name. `pre-deploy.sh` only creates missing secrets and never overwrites one.

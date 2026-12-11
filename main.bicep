@@ -15,10 +15,10 @@
 
 targetScope = 'subscription'
 
-import { spoke, identityRegion, nvaVendor as nvaVendorType, haMode, paloAltoBootstrap } from 'lib/types.bicep'
+import { spoke, identityRegion, nvaVendor as nvaVendorType, haMode, paloAltoBootstrap, dnsForwardingRule } from 'lib/types.bicep'
 import { region, platformNames, nvaVmName, nvaAdminSecretName } from 'lib/naming.bicep'
 import * as naming from 'lib/naming.bicep'
-import { hostIp, identityPlan, hubSubnets, nvaCount, nvaFrontendIp, nvaNextHopIp, nvaProbePort, linuxNvaIps, hubFirewallInstances } from 'lib/network.bicep'
+import { hostIp, identityPlan, hubSubnets, nvaCount, nvaFrontendIp, nvaNextHopIp, nvaProbePort, linuxNvaIps, hubFirewallInstances, dnsResolverInboundIp } from 'lib/network.bicep'
 import { vendorProfile } from 'lib/firewall.bicep'
 import { landingZoneErrors } from 'lib/validation.bicep'
 
@@ -192,6 +192,34 @@ param bastionSku string = 'Standard'
 @description('false only for what-if previews (the pull-request pipeline): passes placeholder passwords instead of reading Key Vault, so the read-only identity never touches secrets. A real deployment with false cannot create VMs.')
 param useKeyVaultSecrets bool = true
 
+// ── DNS ─────────────────────────────────────────────────────────────────────
+
+@description('Azure DNS Private Resolver in the hub. Spokes use its inbound endpoint (output dnsResolverInboundIp) as their DNS server.')
+param enableDnsResolver bool = true
+
+@description('Active Directory domain, e.g. corp.contoso.com. The resolver forwards it to every DC (rule ad-domain). Empty until the forest exists.')
+param adDomainName string = ''
+
+@description('More conditional forwarding rules by name, e.g. { onprem: { domain: \'corp.example.com.\', targets: [\'192.168.10.4\'] } }. Targets outside Azure need a route there (VPN or ExpressRoute).')
+param dnsForwardingRules { *: dnsForwardingRule } = {}
+
+@description('Private DNS zones for private endpoints, linked to the hub. Built from az.environment() so they suit every Azure cloud.')
+param privateDnsZones string[] = [
+  'privatelink.blob.${az.environment().suffixes.storage}'
+  'privatelink.file.${az.environment().suffixes.storage}'
+  'privatelink.queue.${az.environment().suffixes.storage}'
+  'privatelink.table.${az.environment().suffixes.storage}'
+  'privatelink.dfs.${az.environment().suffixes.storage}'
+  'privatelink.vaultcore.azure.net'
+  'privatelink${az.environment().suffixes.sqlServerHostname}'
+  'privatelink.azurewebsites.net'
+  'privatelink${az.environment().suffixes.acrLoginServer}'
+  'privatelink.monitor.azure.com'
+  'privatelink.oms.opinsights.azure.com'
+  'privatelink.ods.opinsights.azure.com'
+  'privatelink.agentsvc.azure-automation.net'
+]
+
 // ── Operational excellence ──────────────────────────────────────────────────
 
 param logAnalyticsSku string = 'PerGB2018'
@@ -264,6 +292,10 @@ var validationErrors = landingZoneErrors({
   monthlyBudgetAmount: monthlyBudgetAmount
   alertEmailAddresses: alertEmailAddresses
   budgetStartDate: budgetStartDate
+  enableDnsResolver: enableDnsResolver
+  adDomainName: adDomainName
+  dnsForwardingRules: dnsForwardingRules
+  privateDnsZones: privateDnsZones
 })
 
 var validated = empty(validationErrors) ? true : fail('Invalid landing zone parameters: ${join(validationErrors, ' | ')}')
@@ -331,6 +363,14 @@ var returnPrefixes = concat(map(spokeList, s => s.addressSpace), map(identityLis
 var adClientCidrs = union([hubAddressSpace], map(spokeList, s => s.addressSpace), map(identityList, r => r.addressSpace))
 var identityAdminCidrs = concat(identityAllowHubBastion ? [subnets.bastion] : [], identityAdminSourceCidrs)
 
+// DNS: spokes ask the resolver; the resolver forwards the AD domain to every DC.
+var dnsInboundIp = dnsResolverInboundIp(hubAddressSpace)
+var allDcIps = flatten(map(identityList, r => identityPlan(r.addressSpace, length(r.dcZones)).dcIps))
+var resolverRules = union(
+  empty(adDomainName) ? {} : { 'ad-domain': { domain: '${adDomainName}.', targets: take(allDcIps, 6) } },
+  dnsForwardingRules
+)
+
 // Full mesh between identity VNets for direct DC-to-DC replication (survives a firewall outage).
 var identityPeerings = flatten(map(identityList, src => map(filter(identityList, dst => dst.key != src.key), dst => {
   src: src
@@ -381,9 +421,45 @@ module hubNetwork 'modules/hub/network.bicep' = {
     nvaMgmtSourceCidrs: nvaMgmtSourceCidrs
     enableHaSyncSubnet: vendorActiveStandby
     enableNatGateway: enableNatGateway
+    enableDnsResolver: enableDnsResolver
     ddosProtectionPlanId: ddosProtectionPlanId
     enableResourceLocks: enableResourceLocks
     logAnalyticsWorkspaceId: management.outputs.logAnalyticsWorkspaceId
+  }
+}
+
+// ── DNS ─────────────────────────────────────────────────────────────────────
+
+module dnsResolver 'modules/hub/dns.bicep' = if (enableDnsResolver) {
+  name: 'lz-dns-resolver'
+  scope: rgConnectivity
+  params: {
+    location: location
+    tags: commonTags
+    names: names
+    hubVnetId: hubNetwork.outputs.vnetId
+    inboundSubnetId: hubNetwork.outputs.subnetIds.dnsInbound
+    outboundSubnetId: hubNetwork.outputs.subnetIds.dnsOutbound
+    inboundIp: dnsInboundIp
+    forwardingRules: resolverRules
+    enableResourceLocks: enableResourceLocks
+  }
+}
+
+resource rgDns 'Microsoft.Resources/resourceGroups@2024-03-01' = if (!empty(privateDnsZones)) {
+  name: names.rgDns
+  location: location
+  tags: commonTags
+}
+
+module privateDns 'modules/shared/private-dns-zones.bicep' = if (!empty(privateDnsZones)) {
+  name: 'lz-private-dns'
+  scope: rgDns
+  params: {
+    tags: commonTags
+    zones: privateDnsZones
+    hubVnetId: hubNetwork.outputs.vnetId
+    enableResourceLocks: enableResourceLocks
   }
 }
 
@@ -576,6 +652,7 @@ module spokeDeployments 'modules/spoke/main.bicep' = [
       nextHopIp: nextHopIp
       bastionSubnetCidr: subnets.bastion
       ddosProtectionPlanId: ddosProtectionPlanId
+      dnsServers: enableDnsResolver ? [dnsInboundIp] : []
       logAnalyticsWorkspaceId: management.outputs.logAnalyticsWorkspaceId
       logAnalyticsCustomerId: management.outputs.logAnalyticsCustomerId
       logAnalyticsLocation: location
@@ -822,6 +899,12 @@ output identityDomainControllers object = toObject(identityOutputs, r => r.key, 
 
 @description('Use as DNS servers for the identity VNets and spokes once the DCs are promoted.')
 output identityDcIps string[] = flatten(map(identityOutputs, r => r.dcIps))
+
+@description('DNS Private Resolver inbound endpoint: the spokes\' DNS server. Point on-premises conditional forwarders, and the DCs\' forwarders for privatelink zones, at it. Empty without the resolver.')
+output dnsResolverInboundIp string = enableDnsResolver ? dnsInboundIp : ''
+
+@description('Private DNS zone IDs by zone name, for private endpoint DNS zone groups and Azure Policy.')
+output privateDnsZoneIds object = toObject(privateDnsZones, z => z, z => resourceId(connectivitySubscriptionId, names.rgDns, 'Microsoft.Network/privateDnsZones', z))
 
 output identityRecoveryServicesVaultIds object = toObject(identityOutputs, r => r.key, r => resourceId(identitySubscriptionId, r.names.rgBackup, 'Microsoft.RecoveryServices/vaults', r.names.vault))
 

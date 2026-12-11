@@ -23,6 +23,8 @@ param hubVnetId string
 param nextHopIp string
 param bastionSubnetCidr string
 param ddosProtectionPlanId string
+@description('DNS servers for the spoke VNet: the DNS Private Resolver inbound endpoint, or [] for Azure DNS.')
+param dnsServers string[]
 
 param logAnalyticsWorkspaceId string
 param logAnalyticsCustomerId string
@@ -56,6 +58,7 @@ module network 'network.bicep' = {
     nextHopIp: nextHopIp
     bastionSubnetCidr: bastionSubnetCidr
     ddosProtectionPlanId: ddosProtectionPlanId
+    dnsServers: dnsServers
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
   }
 }

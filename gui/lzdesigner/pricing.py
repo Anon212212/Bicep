@@ -54,6 +54,9 @@ BASELINE = {
     "key_vault_premium_month": 4.60,  # operations + HSM-backed keys, rough
     "monitor_alerts_month": 4.60,
     "storage_flowlogs_month": 9.30,
+    "dns_resolver_endpoint_hourly": 0.228,   # per inbound or outbound endpoint (~€166 / month)
+    "dns_forwarding_ruleset_month": 2.30,
+    "private_dns_zone_month": 0.46,          # first 25 zones
 }
 
 
@@ -150,6 +153,13 @@ def estimate(cfg: LandingZoneConfig, book: PriceBook | None = None,
             u.nat_egress_gb_month * book.price("nat_gateway_per_gb"), usage_based=True)
     if cfg.ddos_protection_plan_id:
         add("Security", "DDoS Network Protection plan", "1 (shared across the tenant)", book.price("ddos_plan_month"))
+    if cfg.enable_dns_resolver:
+        add("Networking", "DNS Private Resolver (inbound + outbound endpoint)", f"2 × {HOURS} h",
+            2 * HOURS * book.price("dns_resolver_endpoint_hourly"))
+        add("Networking", "DNS forwarding ruleset", "1", book.price("dns_forwarding_ruleset_month"))
+    if cfg.private_dns_zones:
+        add("Networking", "Private DNS zones", f"{len(cfg.private_dns_zones)}",
+            len(cfg.private_dns_zones) * book.price("private_dns_zone_month"))
 
     # --- identity ---------------------------------------------------------
     os_ = "linux" if cfg.dc_hybrid_benefit else "windows"

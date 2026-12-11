@@ -20,6 +20,7 @@ No Azure sign-in is needed: scripts/pre-deploy.sh acts on the plan.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,28 @@ def bicep_build_params(path):
     return json.loads(out.stdout)
 
 
+# environment().suffixes in Azure public cloud, for template defaults built from them
+# (main.bicep's privateDnsZones). Other clouds: set privateDnsZones in the parameter file.
+CLOUD_SUFFIXES = {
+    "storage": "core.windows.net",
+    "sqlServerHostname": ".database.windows.net",
+    "acrLoginServer": ".azurecr.io",
+    "keyvaultDns": ".vault.azure.net",
+}
+CLOUD_FORMAT = re.compile(r"^\[format\('([^']*)', environment\(\)\.suffixes\.(\w+)\)\]$")
+
+
+def evaluate_default(value):
+    """A defaultValue with the [format('…{0}…', environment().suffixes.x)] expressions resolved."""
+    if isinstance(value, list):
+        return [evaluate_default(v) for v in value]
+    if isinstance(value, str):
+        m = CLOUD_FORMAT.match(value)
+        if m and m.group(2) in CLOUD_SUFFIXES:
+            return m.group(1).replace("{0}", CLOUD_SUFFIXES[m.group(2)])
+    return value
+
+
 def resolve_params(path):
     built = bicep_build_params(path)
     template = json.loads(built["templateJson"])
@@ -56,7 +79,7 @@ def resolve_params(path):
             else:
                 params[name] = given[name].get("value")
         elif "defaultValue" in spec:
-            params[name] = spec["defaultValue"]
+            params[name] = evaluate_default(spec["defaultValue"])
         else:
             params[name] = None
     return params
@@ -89,6 +112,7 @@ VALIDATION_KEYS = [
     "productionSubscriptionId", "avdSubscriptionId", "spokes", "hubAddressSpace", "identityRegions",
     "dcAdminUsername", "nvaZones", "nvaVendor", "nvaHaMode", "nvaLicenseType", "nvaSize", "nvaAdminUsername",
     "nvaVipNodeIndex", "monthlyBudgetAmount", "alertEmailAddresses", "budgetStartDate",
+    "enableDnsResolver", "adDomainName", "dnsForwardingRules", "privateDnsZones",
 ]
 
 

@@ -63,6 +63,15 @@ param identityRegions = {
 // param identityAdminSourceCidrs = []   // PAW subnet
 // param identityKeyVaultAllowedIps = [] // deployment agent IP
 
+// ── DNS ─────────────────────────────────────────────────────────────────────
+// The DNS Private Resolver is on by default: spokes use 10.145.0.164 and the
+// private DNS zones for private endpoints live in rg-contoso-dns-prod-neu.
+// param adDomainName = 'corp.contoso.com'   // after promotion: forwarded to every DC
+// param dnsForwardingRules = {
+//   onprem: { domain: 'corp.example.com.', targets: ['192.168.10.4', '192.168.10.5'] } // needs VPN/ExpressRoute
+// }
+// param enableDnsResolver = false           // Azure DNS only (saves the resolver endpoints)
+
 // ── Reliability / security / cost trade-offs ────────────────────────────────
 // param nvaZones = ['1', '2', '3']
 // param nvaEncryptionAtHost = true      // register Microsoft.Compute/EncryptionAtHost first

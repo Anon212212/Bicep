@@ -14,6 +14,7 @@ param hubVnetId string
 param nextHopIp string
 param bastionSubnetCidr string
 param ddosProtectionPlanId string
+param dnsServers string[]
 param logAnalyticsWorkspaceId string
 
 // Baseline: Bastion + VNet in, AzureLoadBalancer, deny-all. Per-spoke rules
@@ -129,6 +130,8 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
     }
     enableDdosProtection: !empty(ddosProtectionPlanId)
     ddosProtectionPlan: empty(ddosProtectionPlanId) ? null : { id: ddosProtectionPlanId }
+    // The hub's DNS Private Resolver (private DNS zones, AD and on-premises forwarding), or Azure DNS.
+    dhcpOptions: { dnsServers: dnsServers }
     subnets: [
       {
         name: subnetName

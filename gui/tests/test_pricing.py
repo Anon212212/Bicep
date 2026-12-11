@@ -64,3 +64,12 @@ def test_live_refresh_uses_retail_api(cfg):
 
 def test_default_currency_is_euro():
     assert pricing.PriceBook().currency == "EUR" and pricing.BASELINE_CURRENCY == "EUR"
+
+
+def test_dns_resolver_and_zones_are_priced(cfg):
+    from lzdesigner import pricing
+    items = {line.item for line in pricing.estimate(cfg).lines}
+    assert {"DNS Private Resolver (inbound + outbound endpoint)", "Private DNS zones"} <= items
+    with_resolver = pricing.estimate(cfg).total
+    cfg.enable_dns_resolver, cfg.private_dns_zones = False, []
+    assert pricing.estimate(cfg).total < with_resolver - 300

@@ -65,6 +65,26 @@ func vmSizeVcpus(size string) int =>
     ? 0
     : int(firstDigits(substring(size, 9)))
 
+@export()
+@description('Dotted IPv4 address, e.g. 10.0.0.4.')
+func isIpv4(s string) bool => length(split(s, '.')) == 4 && empty(filter(split(s, '.'), part =>
+  !(length(part) >= 1 && length(part) <= 3 && onlyChars(part, '0123456789') ? int(part) <= 255 : false)
+))
+
+@export()
+@description('DNS name without a trailing dot: dot-separated labels of 1-63 lowercase letters, digits and hyphens, not starting or ending with a hyphen.')
+func isDnsName(s string) bool => length(s) >= 1 && length(s) <= 253 && empty(filter(split(s, '.'), label =>
+  !(length(label) >= 1 && length(label) <= 63 && onlyChars(label, 'abcdefghijklmnopqrstuvwxyz0123456789-') && !startsWith(label, '-') && !endsWith(label, '-'))
+))
+
+@description('Forwarding rules as {name, domain, targets}.')
+func forwardingRules(p object) object[] => map(items(p.dnsForwardingRules), r => { name: r.key, domain: r.value.domain, targets: r.value.targets })
+
+@description('Forwarding rules whose domain or targets are malformed.')
+func badForwardingRules(p object) object[] => filter(forwardingRules(p), r =>
+  !(endsWith(r.domain, '.') && isDnsName(take(r.domain, length(r.domain) - 1))) || empty(r.targets) || length(r.targets) > 6 || !empty(filter(r.targets, t => !isIpv4(t)))
+)
+
 @description('The landing-zone subscriptions that are set, keyed by role.')
 func setSubscriptions(p object) object[] => filter([
   { role: 'connectivity', id: toLower(p.connectivitySubscriptionId) }
@@ -172,6 +192,29 @@ func landingZoneErrors(p object) string[] => filter([
     ? ''
     : 'nvaAdminUsername can\'t be admin, root or administrator (Marketplace firewall images reject them).'
   p.nvaVipNodeIndex >= 0 && p.nvaVipNodeIndex < 2 ? '' : 'nvaVipNodeIndex must be 0 or 1.'
+
+  // DNS
+  p.enableDnsResolver || (empty(p.adDomainName) && empty(p.dnsForwardingRules))
+    ? ''
+    : 'adDomainName and dnsForwardingRules need the DNS Private Resolver (enableDnsResolver = true).'
+  empty(p.adDomainName) || (isDnsName(p.adDomainName) && contains(p.adDomainName, '.'))
+    ? ''
+    : 'adDomainName must be a DNS domain such as corp.contoso.com (lowercase, no trailing dot).'
+  empty(filter(objectKeys(p.dnsForwardingRules), n => !isName(n, 1, 80, true)))
+    ? ''
+    : 'DNS forwarding rule names must be 1-80 lowercase letters, digits or hyphens, starting with a letter: ${join(filter(objectKeys(p.dnsForwardingRules), n => !isName(n, 1, 80, true)), ', ')}.'
+  empty(p.adDomainName) || !contains(objectKeys(p.dnsForwardingRules), 'ad-domain')
+    ? ''
+    : 'The DNS forwarding rule name ad-domain is reserved for adDomainName.'
+  empty(badForwardingRules(p))
+    ? ''
+    : 'Each DNS forwarding rule needs a domain ending in a dot (corp.contoso.com.) and 1-6 IPv4 targets: ${join(map(badForwardingRules(p), r => r.name), ', ')}.'
+  length(union(map(forwardingRules(p), r => r.domain), empty(p.adDomainName) ? [] : ['${p.adDomainName}.'])) == length(forwardingRules(p)) + (empty(p.adDomainName) ? 0 : 1)
+    ? ''
+    : 'Each domain can have only one DNS forwarding rule (adDomainName already forwards ${p.adDomainName}.).'
+  empty(filter(p.privateDnsZones, z => !isDnsName(z))) && length(union(p.privateDnsZones, [])) == length(p.privateDnsZones)
+    ? ''
+    : 'privateDnsZones must be unique DNS names such as privatelink.vaultcore.azure.net.'
 
   // Cost
   p.monthlyBudgetAmount <= 0 || empty(p.alertEmailAddresses) || (length(p.budgetStartDate) == 10 && endsWith(p.budgetStartDate, '-01'))

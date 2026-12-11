@@ -13,6 +13,8 @@ var clientSingle = net.clientFirewallPlan('10.110.0.0/24', 'single', 2, [], 'cli
 
 assert hostIpIsTerraformCidrhost = net.hostIp('10.0.0.0/27', 1) == '10.0.0.1' && net.hostIp('10.0.0.32/27', 4) == '10.0.0.36'
 assert hubSubnetsAreSlash27 = subnets.nvaExternal == '10.145.0.0/27' && subnets.nvaInternal == '10.145.0.32/27' && subnets.mgmt == '10.145.0.64/27' && subnets.bastion == '10.145.0.96/27' && subnets.hasync == '10.145.0.128/27'
+assert dnsSubnetsFollowTheHasyncSubnet = subnets.dnsInbound == '10.145.0.160/27' && subnets.dnsOutbound == '10.145.0.192/27'
+assert dnsResolverInboundIpIsHost4 = net.dnsResolverInboundIp(hub) == '10.145.0.164' && net.dnsResolverInboundIp('10.20.0.0/23') == '10.20.1.68'
 assert nextHopActiveActiveIsIlb = net.nvaNextHopIp(hub, 'active-active') == '10.145.0.36'
 assert nextHopActiveStandbyIsVip = net.nvaNextHopIp(hub, 'active-standby') == '10.145.0.36'
 assert nextHopSingleIsFirewall = net.nvaNextHopIp(hub, 'single') == '10.145.0.37'

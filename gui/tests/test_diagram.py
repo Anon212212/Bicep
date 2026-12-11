@@ -51,3 +51,13 @@ def test_landing_zone_frames(cfg):
     assert m.byid["vnet_shared"].parent == "lz_shared_0" and m.byid["vnet_avd"].parent == "lz_avd_0"
     assert frames["lz_prod_0"].lines[0].startswith("Production subscription · 55555555")
     assert "(cont.)" not in frames["lz_shared_0"].lines[0]
+
+
+def test_diagram_shows_dns(cfg):
+    cfg.ad_domain_name = "corp.contoso.com"
+    labels = {n.id: " ".join(n.lines) for n in diagram.build(cfg).nodes}
+    assert "10.145.0.164" in labels["dns_in"] and "corp.contoso.com → DCs" in labels["dns_out"]
+    assert "13 privatelink zones" in labels["dns_zones"]
+    cfg.enable_dns_resolver = False
+    labels = {n.id: " ".join(n.lines) for n in diagram.build(cfg).nodes}
+    assert "Azure-provided DNS" in labels["dns_in"] and "dns_out" not in labels

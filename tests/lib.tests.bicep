@@ -174,6 +174,93 @@ test budgetMidMonth 'cases/validation.bicep' = {
   }
 }
 
+// ── Validation: DNS ─────────────────────────────────────────────────────────
+
+test validDns 'cases/validation.bicep' = {
+  params: {
+    overrides: {
+      adDomainName: 'corp.contoso.com'
+      dnsForwardingRules: { onprem: { domain: 'example.local.', targets: ['192.168.10.4', '192.168.10.5'] } }
+    }
+  }
+}
+
+test validWithoutResolver 'cases/validation.bicep' = {
+  params: {
+    overrides: { enableDnsResolver: false, privateDnsZones: [] }
+  }
+}
+
+test dnsRulesWithoutResolver 'cases/validation.bicep' = {
+  params: {
+    overrides: { enableDnsResolver: false, adDomainName: 'corp.contoso.com' }
+    expectedError: 'need the DNS Private Resolver'
+  }
+}
+
+test badAdDomain 'cases/validation.bicep' = {
+  params: {
+    overrides: { adDomainName: 'Corp_Contoso' }
+    expectedError: 'adDomainName must be a DNS domain'
+  }
+}
+
+test badForwardingRuleName 'cases/validation.bicep' = {
+  params: {
+    overrides: { dnsForwardingRules: { On_Prem: { domain: 'example.local.', targets: ['192.168.10.4'] } } }
+    expectedError: 'rule names must be'
+  }
+}
+
+test reservedForwardingRuleName 'cases/validation.bicep' = {
+  params: {
+    overrides: { adDomainName: 'corp.contoso.com', dnsForwardingRules: { 'ad-domain': { domain: 'example.local.', targets: ['192.168.10.4'] } } }
+    expectedError: 'ad-domain is reserved'
+  }
+}
+
+test forwardingDomainWithoutDot 'cases/validation.bicep' = {
+  params: {
+    overrides: { dnsForwardingRules: { onprem: { domain: 'example.local', targets: ['192.168.10.4'] } } }
+    expectedError: 'needs a domain ending in a dot'
+  }
+}
+
+test forwardingTargetNotIpv4 'cases/validation.bicep' = {
+  params: {
+    overrides: { dnsForwardingRules: { onprem: { domain: 'example.local.', targets: ['192.168.10.300'] } } }
+    expectedError: 'needs a domain ending in a dot (corp.contoso.com.) and 1-6 IPv4 targets: onprem'
+  }
+}
+
+test forwardingWithoutTargets 'cases/validation.bicep' = {
+  params: {
+    overrides: { dnsForwardingRules: { onprem: { domain: 'example.local.', targets: [] } } }
+    expectedError: '1-6 IPv4 targets: onprem'
+  }
+}
+
+test duplicateForwardingDomain 'cases/validation.bicep' = {
+  params: {
+    overrides: { adDomainName: 'corp.contoso.com', dnsForwardingRules: { corp: { domain: 'corp.contoso.com.', targets: ['192.168.10.4'] } } }
+    expectedError: 'only one DNS forwarding rule'
+  }
+}
+
+test badPrivateDnsZone 'cases/validation.bicep' = {
+  params: {
+    overrides: { privateDnsZones: ['privatelink.vaultcore.azure.net', 'Not A Zone'] }
+    expectedError: 'privateDnsZones must be unique DNS names'
+  }
+}
+
+test duplicatePrivateDnsZone 'cases/validation.bicep' = {
+  params: {
+    overrides: { privateDnsZones: ['privatelink.vaultcore.azure.net', 'privatelink.vaultcore.azure.net'] }
+    expectedError: 'privateDnsZones must be unique DNS names'
+  }
+}
+
 // ── Client firewall framework (modules/nva-firewall) ────────────────────────
 
 test clientValidFortigate 'cases/client-validation.bicep' = {

@@ -45,6 +45,13 @@ func platformNames(orgPrefix string, environment string, location string, connec
   nsgMgmt: 'nsg-${orgPrefix}-mgmt-${environment}-${region(location).short}'
   nsgBastion: 'nsg-${orgPrefix}-bastion-${environment}-${region(location).short}'
   nvaFailoverIdentity: 'id-${orgPrefix}-nva-failover-${environment}-${region(location).short}'
+  // DNS: Private Resolver in the hub, central private DNS zones in their own resource group.
+  rgDns: 'rg-${orgPrefix}-dns-${environment}-${region(location).short}'
+  nsgDns: 'nsg-${orgPrefix}-dns-${environment}-${region(location).short}'
+  dnsResolver: 'dnspr-${orgPrefix}-${environment}-${region(location).short}'
+  dnsInboundEndpoint: 'in-${orgPrefix}-${environment}-${region(location).short}'
+  dnsOutboundEndpoint: 'out-${orgPrefix}-${environment}-${region(location).short}'
+  dnsForwardingRuleset: 'dnsfrs-${orgPrefix}-${environment}-${region(location).short}'
   nvaNamePrefix: '${orgPrefix}-nva-${environment}-${region(location).short}'
   budget: 'budget-${orgPrefix}-lz-${environment}-${region(location).short}'
   alertPrefix: 'alert-${orgPrefix}'

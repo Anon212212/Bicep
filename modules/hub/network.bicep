@@ -1,5 +1,7 @@
 // Hub VNet (connectivity resource group): subnets, NSGs on every subnet,
-// NAT Gateway for Internet egress, delete lock and diagnostics.
+// NAT Gateway for Internet egress, delete lock and diagnostics. With the DNS
+// Private Resolver, two more subnets delegated to it (inbound and outbound
+// endpoints; the resolver itself is in modules/hub/dns.bicep).
 //
 // [Security] Every subnet but AzureBastionSubnet is private
 // (defaultOutboundAccess = false): egress only through the firewall and the
@@ -19,6 +21,8 @@ param nvaMgmtSourceCidrs string[]
 @description('Add the HA sync subnet (third-party active-standby).')
 param enableHaSyncSubnet bool
 param enableNatGateway bool
+@description('Add the DNS Private Resolver inbound and outbound endpoint subnets.')
+param enableDnsResolver bool
 param ddosProtectionPlanId string
 param enableResourceLocks bool
 param logAnalyticsWorkspaceId string
@@ -125,6 +129,46 @@ resource nsgMgmt 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           destinationPortRange: '*'
           sourceAddressPrefix: 'VirtualNetwork'
           destinationAddressPrefix: '*'
+        }
+      }
+      {
+        name: 'Deny-All-Inbound'
+        properties: {
+          priority: 4096
+          direction: 'Inbound'
+          access: 'Deny'
+          protocol: '*'
+          sourcePortRange: '*'
+          destinationPortRange: '*'
+          sourceAddressPrefix: '*'
+          destinationAddressPrefix: '*'
+        }
+      }
+    ]
+  }
+}
+
+// DNS Private Resolver endpoints: the inbound endpoint answers DNS from the
+// landing zone's networks (VirtualNetwork includes peered spokes, identity and,
+// later, networks learned from a gateway). The outbound endpoint only sends
+// queries, so nothing else may come in.
+resource nsgDns 'Microsoft.Network/networkSecurityGroups@2024-05-01' = if (enableDnsResolver) {
+  name: names.nsgDns
+  location: location
+  tags: tags
+  properties: {
+    securityRules: [
+      {
+        name: 'Allow-DNS-From-VNet'
+        properties: {
+          priority: 100
+          direction: 'Inbound'
+          access: 'Allow'
+          protocol: '*'
+          sourcePortRange: '*'
+          destinationPortRange: '53'
+          sourceAddressPrefix: 'VirtualNetwork'
+          destinationAddressPrefix: subnets.dnsInbound
         }
       }
       {
@@ -377,6 +421,28 @@ resource hub 'Microsoft.Network/virtualNetworks@2024-05-01' = {
               }
             }
           ]
+        : [],
+      enableDnsResolver
+        ? [
+            {
+              name: 'snet-dns-inbound'
+              properties: {
+                addressPrefix: subnets.dnsInbound
+                defaultOutboundAccess: false
+                networkSecurityGroup: { id: nsgDns.id }
+                delegations: [{ name: 'dnsResolvers', properties: { serviceName: 'Microsoft.Network/dnsResolvers' } }]
+              }
+            }
+            {
+              name: 'snet-dns-outbound'
+              properties: {
+                addressPrefix: subnets.dnsOutbound
+                defaultOutboundAccess: false
+                networkSecurityGroup: { id: nsgDns.id }
+                delegations: [{ name: 'dnsResolvers', properties: { serviceName: 'Microsoft.Network/dnsResolvers' } }]
+              }
+            }
+          ]
         : []
     )
   }
@@ -435,6 +501,16 @@ resource diagNsgBastion 'Microsoft.Insights/diagnosticSettings@2021-05-01-previe
   }
 }
 
+resource diagNsgDns 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enableDnsResolver) {
+  name: 'diag-to-law'
+  scope: nsgDns
+  properties: {
+    workspaceId: logAnalyticsWorkspaceId
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: [{ categoryGroup: 'allLogs', enabled: true }]
+  }
+}
+
 resource diagNat 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enableNatGateway) {
   name: 'diag-to-law'
   scope: nat
@@ -464,6 +540,8 @@ output subnetIds object = {
   mgmt: resourceId('Microsoft.Network/virtualNetworks/subnets', hub.name, 'snet-mgmt')
   bastion: resourceId('Microsoft.Network/virtualNetworks/subnets', hub.name, 'AzureBastionSubnet')
   hasync: enableHaSyncSubnet ? resourceId('Microsoft.Network/virtualNetworks/subnets', hub.name, 'snet-nva-hasync') : ''
+  dnsInbound: enableDnsResolver ? resourceId('Microsoft.Network/virtualNetworks/subnets', hub.name, 'snet-dns-inbound') : ''
+  dnsOutbound: enableDnsResolver ? resourceId('Microsoft.Network/virtualNetworks/subnets', hub.name, 'snet-dns-outbound') : ''
 }
 output nsgNvaId string = nsgNva.id
 output natGatewayId string = enableNatGateway ? nat.id : ''

@@ -87,3 +87,22 @@ def test_unused_landing_zone_subscriptions_are_omitted(cfg):
         sp.subscription = "connectivity"
     cfg.shared_services_subscription_id = ""
     assert "sharedServicesSubscriptionId" not in bicepparam.render(cfg)
+
+
+def test_dns_defaults_are_left_to_the_template(cfg):
+    text = bicepparam.render(cfg)
+    assert "param enableDnsResolver = true" in text
+    assert "privateDnsZones" not in text and "adDomainName" not in text and "dnsForwardingRules" not in text
+
+
+def test_dns_choices_are_written(cfg):
+    from lzdesigner.model import DnsRule
+    cfg.ad_domain_name = "corp.contoso.com"
+    cfg.dns_forwarding_rules = [DnsRule("onprem", "corp.example.com.", ["192.168.10.4"])]
+    cfg.private_dns_zones = ["privatelink.vaultcore.azure.net"]
+    values = bicepparam.param_values(cfg)
+    assert values["adDomainName"] == "corp.contoso.com"
+    assert values["dnsForwardingRules"] == {"onprem": {"domain": "corp.example.com.", "targets": ["192.168.10.4"]}}
+    assert values["privateDnsZones"] == ["privatelink.vaultcore.azure.net"]
+    cfg.private_dns_zones = []
+    assert bicepparam.param_values(cfg)["privateDnsZones"] == []

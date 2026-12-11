@@ -28,7 +28,7 @@ from typing import Any
 
 from .bicepparam import SECTIONS, param_values
 from .catalog import REGIONS
-from .model import IdentityRegion, LandingZoneConfig, NsgRule, Spoke, next_month_start
+from .model import DEFAULT_PRIVATE_DNS_ZONES, DnsRule, IdentityRegion, LandingZoneConfig, NsgRule, Spoke, next_month_start
 
 # Parameters every landing zone deployment of main.bicep has.
 SIGNATURE = {"orgPrefix", "connectivitySubscriptionId", "identitySubscriptionId", "identityRegions", "nvaVendor"}
@@ -62,6 +62,18 @@ OMITTED = {
     "sharedServicesSubscriptionId": "",
     "productionSubscriptionId": "",
     "avdSubscriptionId": "",
+    "adDomainName": "",
+    "dnsForwardingRules": {},
+    "privateDnsZones": DEFAULT_PRIVATE_DNS_ZONES,   # main.bicep's default, evaluated for Azure public cloud
+}
+
+# Parameters added after the first release, with the value that matches how a deployment
+# made before them behaves. A deployment without them is imported with these.
+INTRODUCED_LATER = {
+    "enableDnsResolver": False,
+    "adDomainName": "",
+    "dnsForwardingRules": {},
+    "privateDnsZones": [],
 }
 
 FIELD_FOR = {param: fld for _, pairs in SECTIONS for fld, param in pairs}
@@ -69,7 +81,7 @@ LABEL_FOR = {param: title for title, pairs in SECTIONS for _, param in pairs}
 INT_FIELDS = {"dc_data_disk_size_gb", "log_retention_days", "flow_log_retention_days", "nva_cpu_alert_threshold"}
 NUMBER_FIELDS = {"log_daily_quota_gb", "monthly_budget_amount"}
 LIST_FIELDS = {"zones", "nva_zones", "nva_mgmt_source_cidrs", "identity_admin_source_cidrs", "identity_dns_servers",
-               "identity_key_vault_allowed_ips", "alert_email_addresses"}
+               "identity_key_vault_allowed_ips", "alert_email_addresses", "private_dns_zones"}
 SPOKE_LABELS = {"shared": "Shared services", "prod": "Production", "avd": "Azure Virtual Desktop"}
 BASTION_ORDER = ["Developer", "Basic", "Standard", "Premium"]
 
@@ -162,6 +174,9 @@ def config_from_parameters(params: dict[str, Any],
                 if item.get("nextHopIp"):
                     notes.append(f"Identity region {key} has a custom nextHopIp, which the designer doesn't manage. "
                                  "Add it to the parameter file by hand.")
+        elif fld == "dns_forwarding_rules":
+            cfg.dns_forwarding_rules = [DnsRule(name, item.get("domain", ""), [str(t) for t in item.get("targets") or []])
+                                        for name, item in (value or {}).items()]
         elif fld in INT_FIELDS:
             setattr(cfg, fld, int(value))
         elif fld in NUMBER_FIELDS:
@@ -175,7 +190,11 @@ def config_from_parameters(params: dict[str, Any],
         else:
             setattr(cfg, fld, value if value is not None else "")
 
-    missing = [p for p in FIELD_FOR if p not in params and p not in OMITTED]
+    if "enableDnsResolver" not in params:
+        cfg.enable_dns_resolver, cfg.private_dns_zones = False, []
+        notes.append("This deployment predates the DNS Private Resolver, so it's off in the imported design. Switch it "
+                     "on (Network tab) to see what it would change.")
+    missing = [p for p in FIELD_FOR if p not in params and p not in OMITTED and p not in INTRODUCED_LATER]
     if missing:
         notes.append(f"Not recorded in the deployment, so the designer's defaults are used: {', '.join(missing)}.")
 
@@ -269,6 +288,8 @@ RISKS: dict[str, tuple[str, str]] = {
     "nvaEncryptionAtHost": (WARN, "The firewall VMs must be stopped (deallocated) to change encryption at host."),
     "enableNatGateway": (WARN, "The public egress IP changes."),
     "identityAllowHubBastion": (WARN, "Changes how admins reach the DCs."),
+    "adDomainName": (INFO, "The ad-domain forwarding rule is updated in place."),
+    "dnsForwardingRules": (INFO, "The forwarding rules are updated in place."),
 }
 
 
@@ -276,6 +297,12 @@ def _scalar_change(param: str, deployed: Any, designed: Any) -> Change:
     risk, note = RISKS.get(param, (INFO, ""))
     if param == "dcDataDiskSizeGb" and isinstance(deployed, (int, float)) and isinstance(designed, (int, float)):
         risk, note = (HIGH, "Azure can't shrink a managed disk.") if designed < deployed else (INFO, "The disks grow.")
+    if param == "enableDnsResolver":
+        risk, note = ((WARN, "Spokes go back to Azure DNS: private endpoints, the AD domain and forwarded domains stop "
+                             "resolving from them. The resolver itself stays in Azure (deployments are incremental).")
+                      if deployed else
+                      (INFO, "Spokes switch to the resolver. VMs pick up the new DNS server when they renew their "
+                             "DHCP lease or restart."))
     if param == "bastionSku" and deployed in BASTION_ORDER and designed in BASTION_ORDER:
         if BASTION_ORDER.index(designed) < BASTION_ORDER.index(deployed):
             risk, note = HIGH, "Azure Bastion can't be downgraded to a lower SKU."
@@ -367,14 +394,23 @@ def compare(deployed: dict[str, Any], cfg: LandingZoneConfig) -> list[Change]:
     old_cfg, _ = config_from_parameters(deployed)
     changes: list[Change] = []
     for param in designed:
-        if param not in deployed and param not in OMITTED:
+        if param not in deployed and param not in OMITTED and param not in INTRODUCED_LATER:
             continue
-        before = _norm(param, deployed.get(param, OMITTED.get(param)))
+        before = _norm(param, deployed[param] if param in deployed else INTRODUCED_LATER.get(param, OMITTED.get(param)))
         after = _norm(param, designed[param])
         if param == "spokes":
             changes += _spoke_changes(before or {}, after or {})
         elif param == "identityRegions":
             changes += _region_changes(before or {}, after or {})
+        elif param == "privateDnsZones":
+            gone = [z for z in before or [] if z not in (after or [])]
+            new = [z for z in after or [] if z not in (before or [])]
+            if gone:
+                changes.append(Change("DNS", "privateDnsZones removed", gone, None, WARN,
+                                      "The zones aren't deleted (deployments are incremental). Delete them yourself once "
+                                      "no private endpoint uses them."))
+            if new:
+                changes.append(Change("DNS", "privateDnsZones added", None, new, INFO, "Created and linked to the hub."))
         elif param == "nvaZones":
             if list(before or []) != list(after or []):
                 changes.append(_nva_zones_change(old_cfg, cfg))
