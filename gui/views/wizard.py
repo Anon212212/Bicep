@@ -52,6 +52,12 @@ class WizardMixin:
             self.go_step(self.journey.current(self.journey_state()))
 
     def go_step(self, index: int) -> None:
+        # The bar is refreshed below, which deletes whatever was created inside it: open dialogs on the page.
+        with self.client.layout:
+            self._go_step(index)
+        self.journey_bar.refresh()
+
+    def _go_step(self, index: int) -> None:
         step = self.journey.steps[index]
         kind, _, name = step.target.partition(":")
         if kind == "tab":
@@ -71,7 +77,6 @@ class WizardMixin:
             self.tabs.set_value("Export")
             ui.run_javascript("setTimeout(() => document.querySelector('.lz-deploy')"
                               "?.scrollIntoView({behavior: 'smooth', block: 'start'}), 150)")
-        self.journey_bar.refresh()
 
     @ui.refreshable
     def journey_bar(self) -> None:

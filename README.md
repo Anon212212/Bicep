@@ -195,6 +195,8 @@ python gui/app.py
 
 It opens http://localhost:8080.
 
+The **[user guide](docs/user-guide.md)** walks through it step by step, with screenshots, for each use case: a new design, an HLD, a deployed landing zone, a saved design, the as-built document, production through the pipeline, and working with an AI assistant.
+
 ### From a high-level design to an as-built record
 
 The designer can start from a **high-level design document**. It reads the HLD (Word, PDF or Markdown) into the landing zone's settings, shows each with the sentence it came from for review, and reports what the templates don't build (ExpressRoute or Azure Policy, for example) as open requirements instead of generating code for them. The output is still the parameter file for the same reviewed templates.

@@ -20,6 +20,8 @@ A simple front end for this Bicep landing zone. It is ported from the [Terraform
 
 The complexity stays in the Bicep templates and the rules engine. The front end only asks for decisions.
 
+For a step-by-step walkthrough with screenshots and use cases, see the **[user guide](../docs/user-guide.md)**.
+
 ## Run it
 
 Create a virtual environment and install the requirements:
