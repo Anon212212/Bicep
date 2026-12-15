@@ -20,6 +20,8 @@ A simple front end for this Bicep landing zone. It is ported from the [Terraform
 
 The complexity stays in the Bicep templates and the rules engine. The front end only asks for decisions.
 
+For a step-by-step walkthrough with screenshots and use cases, see the **[user guide](../docs/user-guide.md)**.
+
 ## Run it
 
 Create a virtual environment and install the requirements:
@@ -171,6 +173,30 @@ The as-built document covers document control, a summary, **traceability to the 
 
 With `LZDESIGNER_DEMO=1`, the panel runs against a simulated `az`, `git` and `gh`: nothing reaches Azure or GitHub.
 
+## Work with an AI assistant (MCP)
+
+The designer's engine is also an MCP server, so an AI assistant can do the same work in a conversation: Claude in Cowork or Claude Code, GitHub Copilot in VS Code, or any other MCP client. It's packaged as a plugin in [`plugin/landing-zone-designer`](../plugin/landing-zone-designer/README.md) (install and setup are there), with a skill that tells the assistant how to do the job. In VS Code, `.vscode/mcp.json` starts the same server for Copilot's agent mode.
+
+You might say: *"Here's docs/examples/hld-fabrikam.md. Turn it into a landing zone, tell me what doesn't meet NIS2, and open a PR."* The assistant then:
+
+| Step | Tools |
+|---|---|
+| Start | `new_design`, `open_design`, `list_environments`, `describe_options` |
+| Read an HLD | `read_hld` for the template layout. For any other layout, the assistant reads it itself (`hld_reading_guide`, then `record_hld_reading`) and you review every decision with its quote before `apply_hld_reading` |
+| Change and check | `update_design`, `check_design`, `compliance_report`, `cost_estimate`, `get_design` |
+| Deliver | `write_parameter_file`, `plan` (your `az login`), `propose_pull_request` (your git / gh), `write_document` |
+
+The assistant proposes; the designer's rules decide, as in the app:
+
+- **Required controls stay on.** Every change goes through the compliance baseline. If an enabled framework requires a setting, the change is refused and the reason is returned to the assistant.
+- **Only clean designs are written.** The parameter file isn't written while there are input issues or unmet required controls, and an existing file with a different design isn't overwritten until you agree.
+- **The HLD reading is checked.** An HLD the assistant reads goes through the same interpretation and checks as the designer's own reading. It's recorded as read by an AI assistant in the traceability. Requirements the templates don't build are reported, never generated.
+- **There's no deploy tool.** The assistant stops at the pull request. Deployment goes through `deploy.yml` and its approval gate, or a person deploys dev / test from the app.
+- **Files stay in the repository.** HLDs are read from paths inside it, and nothing outside it is opened.
+- **Each run keeps one journal.** Everything the assistant does is journalled in the same `docs/deployments/<env>/<run>/` folder as a run in the app.
+
+The server runs on your computer with your own sign-ins (stdio). That's enough for Claude Cowork on the desktop, Claude Code and VS Code. Microsoft's Copilot Cowork (Microsoft 365) needs MCP servers hosted over HTTPS with sign-in. That's the next step, and it hasn't been built: the same server can serve HTTP, but it needs hosting in Azure, per-user sessions and OAuth.
+
 ## Screenshots
 
 ### Start: what needs attention
@@ -214,7 +240,15 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 
 | Path | Purpose |
 |---|---|
-| `app.py` | NiceGUI front end (start wizard, tabs, live diagram, status, export) |
+| `app.py` | Entry point: the `Designer` page (state, layout, refresh) combined from the panels below |
+| `views/tabs.py` | The option tabs: basics, network (DNS, spokes, addresses), firewall, resilience, identity, security, operations |
+| `views/overview.py` | Cost, live diagram, status, compliance and the Export tab |
+| `views/azure_panel.py` | Azure sign-in, account and pre-flight checks |
+| `views/brownfield_panel.py` | Import from Azure, changes against Azure, VNet inventory |
+| `views/hld_panel.py` | Import HLD dialog and traceability |
+| `views/deploy_panel.py` | Write, plan, deploy, pull request, as-built document |
+| `views/wizard.py` | Start wizard: task list, step bar, open a saved design |
+| `views/common.py` | Constants and helpers shared by the panels |
 | `lzdesigner/journeys.py` | The start wizard's tasks: their steps and how progress is judged (no UI, unit-tested) |
 | `lzdesigner/model.py` | Configuration model (snake_case, compatible with the Terraform designer's project files); address planning and presets |
 | `lzdesigner/catalog.py` | Zone-capable regions, sizes, images, presets |
@@ -232,8 +266,10 @@ Examples: DORA locks geo-redundant backups with Cross Region Restore (Art. 12(3)
 | `lzdesigner/deploy.py` | Plan (what-if) and deploy with `az`, propose a pull request, run the pipeline; CLI used by `deploy.yml` |
 | `lzdesigner/asbuilt.py` | Design / as-built document (Markdown and Word) and its evidence bundle; CLI used by `deploy.yml` |
 | `lzdesigner/demo.py` | Fictional tenant and simulated `az` / `git` / `gh` for demos and UI tests (`LZDESIGNER_DEMO=1`) |
+| `lzdesigner/workbench.py` | The engine for AI assistants: one working design, its checks, the HLD reading, write / plan / pull request / document, under the designer's rules |
+| `lzdesigner/mcp_server.py` | MCP server over the workbench (17 tools, read-only and open-world hints, no deploy tool) |
 | `tools/hld_eval.py` | Measures Claude's HLD extraction against the template answer key (needs API access) |
-| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, the start wizard's tasks, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
+| `tests/` | pytest suite: pre-flight against a fake tenant, brownfield import (round trip, change risks, inventory), pricing incl. a mocked Retail API, the bootstrap script in dry-run, HLD import (template, Word, PDF, and both AI providers with fake clients), plan and deploy against a fake `az`, the as-built document and its pipeline CLI, the start wizard's tasks, the assistant workbench and its MCP server, a smoke test that the page and its panels fit together, and `test_bicep_integration.py`, which builds the generated parameter files with `bicep build-params` and runs `landingZoneErrors()` from `lib/validation.bicep` on them |
 
 ## Tests
 
@@ -251,7 +287,7 @@ The integration and pipeline tests need the Bicep CLI on `PATH` (`az bicep insta
 
 1. Add it to `main.bicep` (and to the validation in `lib/validation.bicep` if it has rules).
 2. Add the field to `LandingZoneConfig` and to a section in `bicepparam.SECTIONS`. Brownfield import picks it up from there; add a risk to `brownfield.RISKS` if Azure can't change it in place.
-3. Add a control on the relevant tab in `app.py`, and a matching check in `validation.py`.
+3. Add a control on the relevant tab in `views/tabs.py`, and a matching check in `validation.py`.
 4. If it's governed, add or extend a control in `compliance.py`.
 
 `tests/test_bicepparam.py` fails if a `main.bicep` parameter isn't covered by the designer (or deliberately listed in `NOT_EXPOSED`), and `tests/test_brownfield.py` if the import doesn't handle it.

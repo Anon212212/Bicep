@@ -136,7 +136,7 @@ def test_plan_then_deploy(setup):
     runner = FakeRunner(script())
     d = make(runner)
     d.write_parameters()
-    assert (root / "environments/production.bicepparam").read_text() == bicepparam.render(d.cfg)
+    assert bicepparam.matches((root / "environments/production.bicepparam").read_text(), d.cfg)
     side = json.loads((root / "environments/production.design.json").read_text())
     assert side["frameworks"] == ["WAF"] and side["spokeLabels"]["prod"] == "Production"
 

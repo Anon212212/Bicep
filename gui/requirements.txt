@@ -8,5 +8,7 @@ pypdf==6.17.0
 anthropic==2.20.0
 # Optional: free-form HLDs read by GitHub Copilot (Copilot licence; `gh auth login` or COPILOT_GITHUB_TOKEN)
 microsoft-copilot-sdk==2.0.12
+# Optional: the MCP server for AI assistants (Claude Cowork / Claude Code / GitHub Copilot in VS Code), see plugin/
+mcp==2.3.0
 # Optional: desktop window with `python gui/app.py --native`
 # pywebview>=5.0

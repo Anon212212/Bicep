@@ -112,7 +112,7 @@ def test_bundle(tmp_path):
     word = Document(str(tmp_path / "as-built.docx"))
     text = "\n".join(p.text for p in word.paragraphs)
     assert "Traceability to the HLD" in text and len(word.tables) > 10
-    assert (tmp_path / "parameters.bicepparam").read_text() == bicepparam.render(cfg)
+    assert bicepparam.matches((tmp_path / "parameters.bicepparam").read_text(), cfg)
 
 
 @needs_bicep

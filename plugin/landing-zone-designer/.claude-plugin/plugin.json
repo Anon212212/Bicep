@@ -1,0 +1,16 @@
+{
+  "name": "landing-zone-designer",
+  "displayName": "Landing Zone Designer",
+  "version": "0.1.0",
+  "description": "Design Azure hub-and-spoke landing zones under the WAF, NIS2 and DORA guardrails: read a high-level design, check compliance and cost, write the Bicep parameter file, plan it, open a pull request for the pipeline and write the design document. No deploy step: deployment stays with the pipeline's approval gate.",
+  "author": { "name": "Landing Zone Designer" },
+  "keywords": ["azure", "landing-zone", "bicep", "nis2", "dora", "well-architected", "high-level-design"],
+  "userConfig": {
+    "repository": {
+      "type": "directory",
+      "title": "Landing zone repository",
+      "description": "Your checkout of the Bicep landing zone repository (the folder with main.bicep). Leave empty to use the current project folder.",
+      "default": ""
+    }
+  }
+}

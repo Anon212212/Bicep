@@ -3,6 +3,9 @@
 !bicepconfig.json
 !tests/bicepconfig.json
 !.vscode/*.json
+!.claude-plugin/*.json
+!plugin/*/.claude-plugin/*.json
+!plugin/*/.mcp.json
 
 # Temporary files from scripts/bicep-eval.sh
 .bicep-eval.*/

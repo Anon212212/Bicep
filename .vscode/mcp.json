@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "landing-zone-designer": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "${workspaceFolder}/plugin/landing-zone-designer/scripts/start_server.py",
+        "--repo",
+        "${workspaceFolder}"
+      ]
+    }
+  }
+}

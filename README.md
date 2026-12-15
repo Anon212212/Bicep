@@ -195,6 +195,8 @@ python gui/app.py
 
 It opens http://localhost:8080.
 
+The **[user guide](docs/user-guide.md)** walks through it step by step, with screenshots, for each use case: a new design, an HLD, a deployed landing zone, a saved design, the as-built document, production through the pipeline, and working with an AI assistant.
+
 ### From a high-level design to an as-built record
 
 The designer can start from a **high-level design document**. It reads the HLD (Word, PDF or Markdown) into the landing zone's settings, shows each with the sentence it came from for review, and reports what the templates don't build (ExpressRoute or Azure Policy, for example) as open requirements instead of generating code for them. The output is still the parameter file for the same reviewed templates.
@@ -209,6 +211,10 @@ The designer can start from a **high-level design document**. It reads the HLD (
 | Document | `as-built.md` and `as-built.docx`: trace to the HLD, deviations and why, change plan, deployment record | `docs/deployments/<env>/<run>/`, or the `deploy-as-built-<sha>` pipeline artifact |
 
 The designer starts by asking what you're working on (design a new landing zone, start from an HLD, change a deployed one, open a saved design, or document a deployment) and walks you through that task step by step.
+
+### With an AI assistant
+
+The designer's engine is also an MCP server, packaged as a plugin for Claude Cowork and Claude Code ([`plugin/landing-zone-designer`](plugin/landing-zone-designer/README.md)). In VS Code, `.vscode/mcp.json` starts it for GitHub Copilot. An assistant can read an HLD, change and check the design, write the parameter file, plan it, open a pull request and write the design document, under the same guardrails as the app. There's no deploy tool: deployment stays with the pipeline's approval gate.
 
 See [gui/README.md](gui/README.md) for the workflow, the optional Azure sign-in and pre-flight checks, and how its guardrails map to WAF, NIS2 and DORA. It also opens project files (`landingzone.json`) saved by the Terraform repo's designer.
 
@@ -328,6 +334,8 @@ scripts/
   vip-owner.sh                 which active-standby firewall holds the VIP
 tests/                         run.sh, lib unit tests (bicep test), guardrails.py
 gui/                           Landing Zone Designer (NiceGUI): writes environments/<env>.bicepparam
+plugin/                        Claude plugin: the designer's MCP server, a skill and commands
+.claude-plugin/                marketplace.json (install the plugin from this repository)
 docs/                          well-architected.md, togaf.md, identity.md, designer screenshots,
                                hld-template.md/.docx, examples/ (sample HLDs), deployments/ (run records)
 .github/workflows/             bicep.yml (checks), deploy.yml (what-if / deploy)

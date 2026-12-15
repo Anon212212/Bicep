@@ -260,7 +260,7 @@ class Deployer:
         return self.param_path
 
     def parameters_current(self) -> bool:
-        return self.param_path.exists() and self.param_path.read_text() == bicepparam.render(self.cfg)
+        return self.param_path.exists() and bicepparam.matches(self.param_path.read_text(), self.cfg)
 
     def _save(self, name: str, data: Any) -> None:
         if self.journal.directory:
@@ -407,7 +407,7 @@ class Deployer:
         """Whether origin/main holds this design's parameter file (so dispatching deploys it)."""
         await self._git(["fetch", "--quiet", "origin", "main"], on_line, "git fetch")
         res = await self.run(["git", "show", f"origin/main:{self.cfg.param_file}"], cwd=self.root, env=self.env)
-        return res.rc == 0 and res.out == bicepparam.render(self.cfg)
+        return res.rc == 0 and bicepparam.matches(res.out, self.cfg)
 
     async def propose(self, on_line: OnLine = print) -> dict:
         """Commit the parameter file (and .design.json) to a new branch off origin/main and open a pull request."""

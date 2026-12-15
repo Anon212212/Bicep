@@ -106,3 +106,12 @@ def test_dns_choices_are_written(cfg):
     assert values["privateDnsZones"] == ["privatelink.vaultcore.azure.net"]
     cfg.private_dns_zones = []
     assert bicepparam.param_values(cfg)["privateDnsZones"] == []
+
+
+def test_matches_ignores_the_generation_time_but_not_the_design(cfg):
+    text = bicepparam.render(cfg)
+    later = re.sub(r"on \d{4}-\d\d-\d\d \d\d:\d\d UTC", "on 2099-01-01 00:00 UTC", text)
+    assert later != text and bicepparam.matches(later, cfg)
+    cfg.log_retention_days += 1
+    assert not bicepparam.matches(text, cfg)
+    assert not bicepparam.matches(None, cfg)

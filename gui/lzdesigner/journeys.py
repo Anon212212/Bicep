@@ -89,7 +89,9 @@ JOURNEYS: tuple[Journey, ...] = (
             "Choose the options tab by tab: network, firewall, resilience, identity, security, operations and "
             "compliance. Then write, plan, deploy and document it.",
             "architecture", (
-                _tab("Basics", "Basics", "Organisation prefix, environment, owner, region and subscriptions."),
+                # Basics is the tab the designer opens on: it's done once the user moves on to another tab.
+                _tab("Basics", "Basics", "Organisation prefix, environment, owner, region and subscriptions.",
+                     lambda s: bool(s.visited)),
                 _tab("Network", "Network", "Address plan, spokes and their NSG rules, egress and DNS."),
                 _tab("Firewall", "Firewall", "Hub firewall vendor, HA mode, licence and size."),
                 _tab("Resilience", "Resilience", "Zones, sizes and delete locks: Standard, High or Maximum."),

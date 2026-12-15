@@ -1,0 +1,12 @@
+{
+  "name": "landing-zone-tools",
+  "description": "Tools for the Bicep Azure landing zone in this repository.",
+  "owner": { "name": "Landing Zone Designer" },
+  "plugins": [
+    {
+      "name": "landing-zone-designer",
+      "source": "./plugin/landing-zone-designer",
+      "description": "Design, check and document Azure landing zones under the WAF, NIS2 and DORA guardrails."
+    }
+  ]
+}

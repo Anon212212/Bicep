@@ -37,7 +37,9 @@ def test_nothing_done_starts_at_the_first_step(journey):
 def test_design_walks_the_tabs_then_delivers():
     j = BY_KEY["design"]
     assert labels(j)[-4:] == ["Write", "Plan", "Deploy", "Document"]
-    s = State(visited={"Basics", "Network"})
+    s = State()
+    assert labels(j)[j.current(s)] == "Basics"              # the tab the designer opens on
+    s.visited.add("Network")                                # moving on completes it
     assert j.current(s) == 2                                # Firewall
     s.visited |= {"Firewall", "Resilience", "Identity", "Security", "Operations", "Compliance"}
     s.issues = 2
